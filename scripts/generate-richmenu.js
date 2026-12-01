@@ -15,9 +15,6 @@ function getSvg(isEn = false) {
       col: 0, row: 0,
       bg: '#FEE047',
       title: isEn ? 'AI CAMERA' : '拍照記錄',
-      badge: isEn ? 'NATIVE' : '原生相機',
-      badgeBg: '#18181B',
-      badgeColor: '#FDE047',
       // Retro-Modern AI Rangefinder Camera
       iconSvg: `
         <g transform="translate(48, 20) scale(1.05)">
@@ -61,9 +58,6 @@ function getSvg(isEn = false) {
       col: 1, row: 0,
       bg: '#FFFBEB', // High-contrast premium cream gold for the requested hero card
       title: isEn ? 'WHAT TO EAT' : '待會吃什麼',
-      badge: isEn ? 'AI HERO' : '✨ AI 智能',
-      badgeBg: '#EF4444',
-      badgeColor: '#FFFFFF',
       // High-End Cloche / Hot Delicious AI Recommendation
       iconSvg: `
         <g transform="translate(48, 15) scale(1.05)">
@@ -102,9 +96,6 @@ function getSvg(isEn = false) {
       col: 2, row: 0,
       bg: '#FEE047',
       title: isEn ? 'FAVORITES' : '常用餐點',
-      badge: isEn ? 'SAVED' : '快速點餐',
-      badgeBg: '#18181B',
-      badgeColor: '#FDE047',
       // 3D Cute Mascot Star
       iconSvg: `
         <g transform="translate(48, 15) scale(1.05)">
@@ -145,9 +136,6 @@ function getSvg(isEn = false) {
       col: 3, row: 0,
       bg: '#FEE047',
       title: isEn ? '+500ml WATER' : '快速補水',
-      badge: isEn ? 'HYDRATE' : '+500ml',
-      badgeBg: '#0284C7',
-      badgeColor: '#FFFFFF',
       // High-Gloss 3D Water Droplet
       iconSvg: `
         <g transform="translate(48, 15) scale(1.05)">
@@ -182,9 +170,6 @@ function getSvg(isEn = false) {
       col: 0, row: 1,
       bg: '#FEE047',
       title: isEn ? 'SUMMARY' : '今日總結',
-      badge: isEn ? 'TODAY' : '儀表板',
-      badgeBg: '#18181B',
-      badgeColor: '#FDE047',
       // 3D Isometric Bar Chart with Soaring Rocket Arrow
       iconSvg: `
         <g transform="translate(48, 15) scale(1.05)">
@@ -217,9 +202,6 @@ function getSvg(isEn = false) {
       col: 1, row: 1,
       bg: '#FEE047',
       title: isEn ? 'GOALS' : '體態目標',
-      badge: isEn ? 'TDEE' : 'BMR/赤字',
-      badgeBg: '#18181B',
-      badgeColor: '#FDE047',
       // Bullseye Target with Impaled Golden Arrow
       iconSvg: `
         <g transform="translate(48, 15) scale(1.05)">
@@ -257,9 +239,6 @@ function getSvg(isEn = false) {
       col: 2, row: 1,
       bg: '#FEE047',
       title: isEn ? 'GUIDE' : '功能說明',
-      badge: isEn ? 'HELP' : '使用秘技',
-      badgeBg: '#18181B',
-      badgeColor: '#FDE047',
       // 3D Glowing Idea Lightbulb
       iconSvg: `
         <g transform="translate(48, 15) scale(1.05)">
@@ -295,9 +274,6 @@ function getSvg(isEn = false) {
       col: 3, row: 1,
       bg: '#FEE047',
       title: isEn ? 'DIARY APP' : '飲食日記',
-      badge: isEn ? 'WEB/PWA' : '雲端看板',
-      badgeBg: '#10B981',
-      badgeColor: '#FFFFFF',
       // 3D Smartphone with Live Daily Diet Dashboard Preview
       iconSvg: `
         <g transform="translate(48, 15) scale(1.05)">
@@ -356,12 +332,6 @@ function getSvg(isEn = false) {
         fill: #000000;
         text-anchor: middle;
       }
-      .badge-text {
-        font-family: 'Outfit', 'Noto Sans TC', sans-serif;
-        font-weight: 900;
-        text-anchor: middle;
-        letter-spacing: 1px;
-      }
     </style>
     <!-- Dot matrix background pattern -->
     <pattern id="dotGrid" width="40" height="40" patternUnits="userSpaceOnUse">
@@ -392,12 +362,6 @@ function getSvg(isEn = false) {
         
         <!-- Main Card Surface -->
         <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="44" fill="${c.bg}" stroke="#000000" stroke-width="8.5" />
-
-        <!-- Top Right Mini Tech Badge -->
-        <g transform="translate(${x + cardW - 146}, ${y + 24})">
-          <rect width="122" height="42" rx="14" fill="${c.badgeBg}" stroke="#000000" stroke-width="4.5" />
-          <text x="61" y="28" class="badge-text" font-size="20" fill="${c.badgeColor}">${c.badge}</text>
-        </g>
 
         <!-- Dynamic Icon Center Area (y: 60px to 540px) -->
         <g transform="translate(${x}, ${y + 60})">
