@@ -1,6 +1,6 @@
 import React from 'react';
 import NeoCard from './NeoCard';
-import { t } from '../lib/translations';
+import { t, getLanguage } from '../lib/translations';
 import { PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 
 const ProgressRing = ({ value, max, label }) => {
@@ -85,8 +85,17 @@ const Dashboard = ({ summary, goals, onOpenRecommendation }) => {
 
   return (
     <NeoCard className="bg-white">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between gap-2 mb-6">
         <h2 className="text-xl font-black italic">📅 {t('dashboard_title')}</h2>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent('open-settings', { detail: { tab: 'goals', openCalculator: true } }))}
+          className="px-2.5 py-1 rounded-xl border-2 border-black bg-[#FEF9C3] hover:bg-accent text-[11px] font-black shadow-neo-xs flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0"
+          title={getLanguage() === 'en' ? 'Open BMR & TDEE Calculator' : '開啟基礎代謝率 (BMR) 計算器'}
+        >
+          <span>⚡</span>
+          <span>{getLanguage() === 'en' ? 'BMR / Goals' : 'BMR / 目標'}</span>
+        </button>
       </div>
 
       {goals.show_carbs_fat ? (

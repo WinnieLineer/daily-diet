@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <title>Daily Diet - 回覆 Ben 專屬信件助手 🐼</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: "Microsoft JhengHei", "微軟正黑體", "Noto Sans TC", sans-serif;
+      background: #F4F4F5;
+      margin: 0;
+      padding: 30px 15px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      -webkit-font-smoothing: antialiased;
+    }
+    .action-panel {
+      background: #FFFFFF;
+      border: 3px solid #000000;
+      border-radius: 20px;
+      box-shadow: 6px 6px 0px #000000;
+      max-width: 680px;
+      width: 100%;
+      padding: 24px;
+      margin-bottom: 24px;
+      text-align: center;
+    }
+    .action-panel h2 {
+      margin-top: 0;
+      font-size: 22px;
+      color: #000000;
+    }
+    .btn-group {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-top: 14px;
+    }
+    .action-btn {
+      padding: 14px 22px;
+      border: 2px solid #000000;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: bold;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: transform 0.1s, box-shadow 0.1s;
+    }
+    .action-btn:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 4px 4px 0px #000000;
+    }
+    .btn-copy {
+      background: #FDE047;
+      color: #000000;
+    }
+    .btn-gmail {
+      background: #EA4335;
+      color: #FFFFFF;
+    }
+    .toast {
+      display: none;
+      color: #16A34A;
+      font-weight: bold;
+      margin-top: 12px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 控制面板 -->
+  <div class="action-panel">
+    <h2>🐼 Daily Diet - 回覆 Ben 專屬信件助手</h2>
+    <p style="color: #64748B; font-size: 14px; line-height: 1.5; margin: 6px 0 10px;">
+      收件人：<b>aaa887@gmail.com</b>｜回覆主題：<b>BMR 基礎代謝率計算功能與快捷入口優化說明</b>
+    </p>
+
+    <div style="background: #FFFBEB; border: 1.5px solid #FCD34D; border-radius: 10px; padding: 12px 16px; margin: 10px 0 16px; font-size: 13px; color: #92400E; text-align: left; line-height: 1.6;">
+      💡 <b>使用小提示：</b><br>
+      點選【一鍵複製精美圖文信】後，打開 Gmail 點擊「撰寫」，直接按 <b>Ctrl + V / Cmd + V (貼上)</b>，即可完整保留 Neo-brutalist 高質感黑框排版與圖文說明！
+    </div>
+
+    <div class="btn-group">
+      <button class="action-btn" style="background: #FFFFFF; color: #18181B;" onclick="copyPlainText()">
+        📄 複製純文字
+      </button>
+      <button class="action-btn btn-copy" onclick="copyRichHtml()">
+        📋 一鍵複製精美圖文信（推薦貼到 Gmail）
+      </button>
+      <a class="action-btn btn-gmail" id="gmailBtn" target="_blank" href="https://mail.google.com/mail/?view=cm&fs=1&to=aaa887@gmail.com&su=%E9%97%9C%E6%96%BC%E6%82%A8%E5%9B%9E%E5%A0%B1%E7%9A%84%E3%80%8C%E5%9F%BA%E7%A4%8E%E4%BB%A3%E8%AC%9D%20(BMR)%20%E8%A8%88%E7%AE%97%E3%80%8D%E5%8A%9F%E8%83%BD%E8%88%87%E6%9C%80%E6%96%B0%E5%84%AA%E5%8C%96%E8%AA%AA%E6%98%8E%20%F0%9F%90%BC%E2%9A%A1">
+        📮 開啟 Gmail 撰寫新信件 (帶收件人與主旨)
+      </a>
+    </div>
+    <div id="toast" class="toast">🎉 精美排版信件已複製到剪貼簿！在 Gmail 內文處貼上即可！</div>
+  </div>
+
+  <!-- 精美信件 HTML 容器 -->
+  <div style="max-width: 640px; width: 100%; margin: 0 auto;" id="emailContent">
+    <div style="background-color: #FFFFFF; border: 2px solid #000000; border-radius: 16px; overflow: hidden; box-shadow: 6px 6px 0px #000000; font-family: 'Microsoft JhengHei', '微軟正黑體', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+    <font face="Microsoft JhengHei, 微軟正黑體, PingFang TC, sans-serif">
+    <table width="100%" cellpadding="0" cellspacing="0" border="0" lang="zh-Hant" style="background-color: #FFFFFF; font-family: 'Microsoft JhengHei', '微軟正黑體', sans-serif; color: #18181B; line-height: 1.6;">
+      <tr>
+        <td style="background-color: #000000; padding: 24px 30px; text-align: left;">
+          <span style="display: inline-block; background-color: #FDE047; color: #000000; font-weight: 900; font-size: 13px; padding: 4px 10px; border-radius: 6px; letter-spacing: 0.5px;">
+            🐼 DAILY DIET
+          </span>
+          <div style="color: #FFFFFF; font-size: 20px; font-weight: bold; margin-top: 8px;">
+            感謝您的寶貴建議！基礎代謝 (BMR) 計算與全新快捷入口來了 ⚡
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding: 30px 30px 20px 30px;">
+          <p style="font-size: 16px; color: #18181B; margin: 0 0 16px 0;">
+            <b>Ben 你好！</b>
+          </p>
+          <p style="font-size: 15px; color: #3F3F46; margin: 0 0 20px 0; line-height: 1.7;">
+            非常感謝您透過 Daily Diet 網頁版回報建議：<br>
+            <span style="display: block; background-color: #F4F4F5; border-left: 4px solid #FDE047; padding: 10px 14px; margin: 10px 0; font-style: italic; color: #18181B;">
+              「Hello，您好可否增加輸入身高體重、年紀、性別等，可以知道基礎代謝是多少，感恩 ☺️」
+            </span>
+            其實系統原本就有內建這項功能（採用醫學界最標準的 <b>Mifflin-St Jeor 公式</b>），支援輸入<b>身高、體重、年齡、性別、活動量與體態目標</b>來計算基礎代謝率 (BMR) 與每日總消耗 (TDEE)！<br>
+            不過我們發現原本的入口藏得太深了，非常感謝您的提醒！我們也已經<b>立刻為您完成了一波介面優化</b>，讓這項功能更好找、更好用 ✨
+          </p>
+
+          <!-- 區塊 1: 網頁版 2 種一秒開啟方式 -->
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #FEF9C3; border: 2px solid #000000; border-radius: 14px; margin-bottom: 22px;">
+            <tr>
+              <td style="padding: 20px;">
+                <div style="font-size: 16px; font-weight: bold; color: #713F12; margin-bottom: 10px;">
+                  🌐 Daily Diet 網頁版 — BMR 計算器開啟方式
+                </div>
+
+                <div style="background-color: #FFFFFF; border: 1.5px solid #EAB308; border-radius: 10px; padding: 14px; font-size: 14px; color: #000000; line-height: 1.65; margin-bottom: 12px;">
+                  <b>⚡ 方法一：首頁一秒直達（最新優化！）</b><br>
+                  打開 <a href="https://winnie-lin.space/daily-diet/" target="_blank" style="color: #2563EB; font-weight: bold; text-decoration: underline;">Daily Diet 網頁版</a> ➔ 在首頁「📅 今日進度」卡片右上角直接點擊 <b>【⚡ BMR / 目標】</b> 按鈕，就會立刻跳出並展開計算器！
+                </div>
+
+                <div style="background-color: #FFFFFF; border: 1.5px solid #EAB308; border-radius: 10px; padding: 14px; font-size: 14px; color: #000000; line-height: 1.65;">
+                  <b>🎯 方法二：從下方導覽列或設定開啟</b><br>
+                  點擊畫面下方功能列的 <b>【⚙️ 目標】</b>（或右上角【⚙️ 設定】➔【🎯 目標】分頁）➔ 點擊 <b>【BMR 計算器】</b> 按鈕。<br>
+                  ✅ 只要輸入您的<b>身高、體重、年齡、性別</b>，下方就會<b>即時算出並顯示 BMR 基礎代謝率與 TDEE 每日總消耗</b>，還支援一鍵套用每日熱量與蛋白質建議目標（輸入的身體數值也會自動記住，不用每次重打）！
+                </div>
+              </td>
+            </tr>
+          </table>
+
+          <!-- 區塊 2: LINE 官方帳號支援 -->
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F0FDFA; border: 2px solid #000000; border-radius: 14px; margin-bottom: 24px;">
+            <tr>
+              <td style="padding: 20px;">
+                <div style="font-size: 16px; font-weight: bold; color: #0F766E; margin-bottom: 8px;">
+                  💬 如果您也有使用 LINE 熊貓教練
+                </div>
+                <p style="font-size: 14px; color: #134E4A; margin: 0; line-height: 1.65;">
+                  您也可以直接在 LINE 聊天室傳送類似這樣的訊息：<br>
+                  <span style="display: inline-block; background: #FFFFFF; border: 1.5px solid #5EEAD4; border-radius: 8px; padding: 6px 12px; margin-top: 8px; font-weight: bold; color: #0F766E;">
+                    「改目標 175cm 70kg 男 減脂」
+                  </span><br>
+                  熊貓教練一樣會幫您自動算出 BMR / TDEE 並同步更新每日目標喔！🐼✨
+                </p>
+              </td>
+            </tr>
+          </table>
+
+          <p style="font-size: 15px; color: #3F3F46; line-height: 1.7; margin: 0 0 20px 0;">
+            再次感謝您的回饋，正是因為有像您這樣的使用者提出建議，Daily Diet 才能變得越來越順手！<br>
+            如果使用上有任何問題或新想法，歡迎隨時再告訴我們，祝您健康飲食、每天順心！🔥🐼
+          </p>
+        </td>
+      </tr>
+      <tr>
+        <td style="background-color: #F8FAFC; border-top: 1.5px solid #E2E8F0; padding: 24px 30px;">
+          <div style="font-size: 15px; font-weight: bold; color: #0F172A;">
+            Winnie Lin
+          </div>
+          <div style="font-size: 13px; color: #64748B; margin-top: 2px;">
+            Daily Diet 獨立開發者
+          </div>
+          <div style="font-size: 12px; color: #94A3B8; margin-top: 8px;">
+            🌐 官方網站：<a href="https://winnie-lin.space/daily-diet/" target="_blank" style="color: #2563EB; text-decoration: none;">https://winnie-lin.space/daily-diet/</a>
+          </div>
+        </td>
+      </tr>
+    </table>
+    </font>
+    </div>
+  </div>
+
+  <script>
+    function copyPlainText() {
+      const plain = `Ben 你好！\n\n` +
+        `感謝您透過 Daily Diet 網頁版給我們寶貴的建議：\n` +
+        `「Hello，您好可否增加輸入身高體重、年紀、性別等，可以知道基礎代謝是多少，感恩 ☺️」\n\n` +
+        `其實 Daily Diet 已經有內建這個功能囉！（採用標準 Mifflin-St Jeor 醫學公式計算基礎代謝率 BMR 與每日總消耗 TDEE）。不過我們發現原本的入口太不明顯，非常感謝您的提醒，我們也已經順手把按鈕和即時顯示優化好了！✨\n\n` +
+        `您現在可以透過以下方式一秒計算：\n\n` +
+        `1. 🌐 網頁版首頁捷徑（最新優化！）：\n` +
+        `   打開 Daily Diet 網頁版（https://winnie-lin.space/daily-diet/）➔ 在首頁「📅 今日進度」右上角點擊【⚡ BMR / 目標】，就會直接開啟並展開計算器！\n\n` +
+        `2. ⚙️ 網頁版目標分頁：\n` +
+        `   點擊下方選單【⚙️ 目標】（或右上角設定 ➔【🎯 目標】分頁）➔ 點擊【BMR 計算器】。\n` +
+        `   只要輸入身高、體重、年齡與性別，畫面下方就會即時算出並顯示您的 BMR 與 TDEE，輸入的數值也會自動幫您記住，還能一鍵套用建議的熱量與蛋白質目標！\n\n` +
+        `3. 💬 LINE 熊貓教練（如果您有加 LINE 官方帳號）：\n` +
+        `   直接在聊天室傳送「改目標 175cm 70kg 男 減脂」，也會自動算出您的 BMR / TDEE 並同步目標！\n\n` +
+        `如果還需要重新整理看到最新版本，網頁版重整一下（或關閉重開）就會生效囉！\n` +
+        `再次感謝您的回饋，祝您使用順心、健康每一天！🔥🐼\n\n` +
+        `---\n` +
+        `Daily Diet 開發者 Winnie Lin 敬上\n` +
+        `🌐 https://winnie-lin.space/daily-diet/`;
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(plain).then(() => {
+          showToast('📄 純文字版本已複製到剪貼簿！');
+        }).catch(() => {
+          fallbackCopyText(plain);
+        });
+      } else {
+        fallbackCopyText(plain);
+      }
+    }
+
+    function fallbackCopyText(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('📄 純文字版本已複製到剪貼簿！');
+      } catch (e) {
+        alert('請手動選取複製！');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function copyRichHtml() {
+      const emailEl = document.getElementById('emailContent');
+      const htmlContent = emailEl.innerHTML;
+      const textContent = emailEl.innerText;
+
+      if (navigator.clipboard && window.ClipboardItem) {
+        const typeHtml = 'text/html';
+        const typeText = 'text/plain';
+        const blobHtml = new Blob([htmlContent], { type: typeHtml });
+        const blobText = new Blob([textContent], { type: typeText });
+        const data = [new ClipboardItem({ [typeHtml]: blobHtml, [typeText]: blobText })];
+
+        navigator.clipboard.write(data).then(() => {
+          showToast('🎉 精美排版信件已複製到剪貼簿！在 Gmail 內文處按 Ctrl + V / Cmd + V 即可！');
+        }).catch(() => {
+          fallbackCopy();
+        });
+      } else {
+        fallbackCopy();
+      }
+    }
+
+    function fallbackCopy() {
+      const el = document.getElementById('emailContent');
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      try {
+        document.execCommand('copy');
+        showToast('🎉 精美排版信件已複製到剪貼簿！在 Gmail 內文處按 Ctrl + V / Cmd + V 即可！');
+      } catch (e) {
+        alert('請手動選取預覽信件並按複製！');
+      }
+      sel.removeAllRanges();
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      if (msg) toast.innerText = msg;
+      toast.style.display = 'block';
+      setTimeout(() => {
+        toast.style.display = 'none';
+      }, 4000);
+    }
+  </script>
+</body>
+</html>

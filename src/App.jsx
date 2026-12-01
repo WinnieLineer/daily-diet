@@ -2959,8 +2959,8 @@ function App() {
             <button
               type="button"
               onClick={() => {
-                setSettingsTab('profile');
-                window.dispatchEvent(new CustomEvent('open-settings', { detail: { tab: 'profile' } }));
+                setSettingsTab('goals');
+                window.dispatchEvent(new CustomEvent('open-settings', { detail: { tab: 'goals' } }));
               }}
               className="flex flex-col items-center justify-center py-1.5 px-3 rounded-xl text-zinc-800 hover:text-black hover:bg-zinc-100 active:scale-95 transition-all cursor-pointer min-w-[54px]"
             >

@@ -284,7 +284,36 @@ const GoalSettings = ({
   const [showCalculator, setShowCalculator] = useState(false);
   const [calcResult, setCalcResult] = useState(null);
   const [syncStatus, setSyncStatus] = useState('idle');
-  const [calc, setCalc] = useState({ height: 170, weight: 70, age: 25, gender: 'male', activity: 1.375, goal: 'maintain' });
+  const [calc, setCalc] = useState(() => {
+    const defaults = { height: 170, weight: 70, age: 25, gender: 'male', activity: 1.375, goal: 'maintain' };
+    try {
+      const saved = safeGetStorage('daily_diet_bmr_profile');
+      if (saved) return { ...defaults, ...JSON.parse(saved) };
+    } catch (e) {}
+    return defaults;
+  });
+
+  useEffect(() => {
+    try {
+      safeSetStorage('daily_diet_bmr_profile', JSON.stringify(calc));
+    } catch (e) {}
+  }, [calc]);
+
+  const liveBmrPreview = useMemo(() => {
+    const h = Number(calc.height);
+    const w = Number(calc.weight);
+    const a = Number(calc.age);
+    if (!(h > 0 && w > 0 && a > 0)) return null;
+    const bmr = Math.round((10 * w) + (6.25 * h) - (5 * a) + (calc.gender === 'male' ? 5 : -161));
+    const tdee = Math.round(bmr * Number(calc.activity || 1.375));
+    let suggestedCals = tdee;
+    if (calc.goal === 'lose') suggestedCals -= 500;
+    if (calc.goal === 'recomp') suggestedCals -= 200;
+    if (calc.goal === 'gain') suggestedCals += 300;
+    const suggestedPro = Math.round(w * (calc.goal === 'recomp' ? 2.2 : calc.goal === 'lose' ? 2.0 : 1.8));
+    const suggestedWater = Math.round(w * 35);
+    return { bmr, tdee, calories: Math.round(suggestedCals), protein: suggestedPro, water: suggestedWater };
+  }, [calc]);
   const [stats, setStats] = useState({ localSize: 0, cloudSize: 0, cloudTime: null, loading: false });
   const [gistIdInput, setGistIdInput] = useState(getCurrentGistId() || '');
   const [showApiKey, setShowApiKey] = useState(false);
@@ -564,6 +593,9 @@ const GoalSettings = ({
         setActiveTab(e.detail.tab);
       } else if (!validTabs.includes(activeTab)) {
         setActiveTab('profile');
+      }
+      if (e.detail && e.detail.openCalculator) {
+        setShowCalculator(true);
       }
     };
     window.addEventListener('open-settings', handleOpenSettings);
@@ -1944,7 +1976,7 @@ const GoalSettings = ({
                           }`}
                         >
                           <Calculator size={16} />
-                          <span>{showCalculator ? (isEn ? 'Hide Calculator' : '收合計算器') : (isEn ? 'AI Suggestion' : '自動推薦')}</span>
+                          <span>{showCalculator ? (isEn ? 'Hide Calculator' : '收合計算器') : (isEn ? 'BMR Calculator' : 'BMR 計算器')}</span>
                         </button>
                       </div>
                     </div>
@@ -2051,6 +2083,43 @@ const GoalSettings = ({
                             <option value="gain">{t('goal_gain')}</option>
                           </select>
                         </div>
+
+                        {liveBmrPreview ? (
+                          <div className="bg-[#FEF9C3] border-2 border-black rounded-2xl p-3.5 space-y-2 shadow-neo-xs">
+                            <div className="flex items-center justify-between flex-wrap gap-1">
+                              <span className="text-[11px] font-black text-amber-950 uppercase tracking-wide">
+                                ⚡ {isEn ? 'Live Calculation (Mifflin-St Jeor)' : '即時試算結果 (Mifflin-St Jeor 公式)'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="bg-white border-2 border-black rounded-xl p-2.5 text-center">
+                                <div className="text-[10px] font-black text-zinc-500">
+                                  {isEn ? 'BMR (Basal Metabolic)' : '基礎代謝率 (BMR)'}
+                                </div>
+                                <div className="text-lg font-black font-mono text-black mt-0.5">
+                                  {liveBmrPreview.bmr} <span className="text-[11px] font-bold">kcal</span>
+                                </div>
+                              </div>
+                              <div className="bg-white border-2 border-black rounded-xl p-2.5 text-center">
+                                <div className="text-[10px] font-black text-zinc-500">
+                                  {isEn ? 'TDEE (Daily Burn)' : '每日總消耗 (TDEE)'}
+                                </div>
+                                <div className="text-lg font-black font-mono text-black mt-0.5">
+                                  {liveBmrPreview.tdee} <span className="text-[11px] font-bold">kcal</span>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-[11px] font-bold text-amber-950 flex items-center justify-between flex-wrap gap-1.5 pt-1 border-t border-black/15">
+                              <span>🎯 {isEn ? 'Suggested:' : '依目標建議：'}<strong>{liveBmrPreview.calories}</strong> kcal</span>
+                              <span>🥚 {isEn ? 'Protein:' : '蛋白質：'}<strong>{liveBmrPreview.protein}</strong> g</span>
+                              <span>💧 {isEn ? 'Water:' : '飲水：'}<strong>{liveBmrPreview.water}</strong> ml</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="bg-zinc-100 border-2 border-dashed border-zinc-400 rounded-xl p-2.5 text-[11px] font-bold text-zinc-500 text-center">
+                            {isEn ? 'Enter valid height, weight & age to preview BMR & TDEE' : '請輸入有效的身高、體重與年齡以即時顯示 BMR 與 TDEE'}
+                          </div>
+                        )}
 
                         <button onClick={calculateSuggestion} className="w-full bg-black text-white py-3 rounded-xl font-black italic shadow-neo-xs active:scale-[0.98] transition-transform">{t('apply_suggestion')}</button>
                       </div>
