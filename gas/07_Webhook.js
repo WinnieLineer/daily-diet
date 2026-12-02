@@ -914,6 +914,14 @@ function doGet(e) {
         } catch (enErr) {
           console.warn('部署英文選單警告:', enErr);
         }
+        try {
+          cleanupOldRichMenus(token, props);
+          if (userId && String(userId).startsWith('U')) {
+            switchUserRichMenuByLanguage(userId, getUserLanguage(userId, props), props);
+          }
+        } catch (cleanErr) {
+          console.warn('清理/重綁圖文選單警告:', cleanErr);
+        }
         return ContentService.createTextOutput(JSON.stringify({ 
           status: 'ok', 
           richMenuId, 
@@ -935,6 +943,11 @@ function doGet(e) {
       const liffId = props.getProperty('LINE_LIFF_ID') || props.getProperty('LIFF_ID') || '2011098313-nFOisgmf';
       try {
         const enRichMenuId = setupEnglishNativeCameraRichMenu(token, liffId, props);
+        try {
+          cleanupOldRichMenus(token, props);
+        } catch (cleanErr) {
+          console.warn('清理舊圖文選單警告:', cleanErr);
+        }
         return ContentService.createTextOutput(JSON.stringify({ 
           status: 'ok', 
           enRichMenuId, 
@@ -3410,6 +3423,12 @@ function doPost(e) {
                 enRichMenuId = setupEnglishNativeCameraRichMenu(CHANNEL_ACCESS_TOKEN, LIFF_ID, props);
               } catch (eErr) {
                 console.warn('部署英文選單失敗:', eErr);
+              }
+              try {
+                switchUserRichMenuByLanguage(userId, isEn ? 'en' : 'zh', props);
+                cleanupOldRichMenus(CHANNEL_ACCESS_TOKEN, props);
+              } catch (bindErr) {
+                console.warn('更新後綁定/清理圖文選單警告:', bindErr);
               }
               const repMsg = isEn
                 ? `🎉 Dual Native Camera Rich Menus deployed successfully!\n\n🇨🇳 Chinese Menu ID: ${richMenuId}\n🇺🇸 English Menu ID: ${enRichMenuId || 'Active'}\n\n📸 Top-left button is bound to LINE Native Camera!\nWhen switching languages, the Rich Menu adapts automatically 🐼✨`

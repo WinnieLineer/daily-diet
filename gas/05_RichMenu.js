@@ -95,8 +95,9 @@ function setupChineseNativeCameraRichMenu(channelAccessToken, liffId, props) {
   console.log(`✅ 中文 Rich Menu 建立成功，ID: ${richMenuId}`);
 
   // 3. 自 GitHub 下載 2500x1686 圖片並上傳至 LINE
-  const imageUrl = RICH_MENU_IMAGE_ZH || 'https://raw.githubusercontent.com/WinnieLineer/daily-diet/main/public/richmenu-2500x1686.jpg';
-  const imgRes = UrlFetchApp.fetch(imageUrl, { muteHttpExceptions: true });
+  const baseImageUrl = RICH_MENU_IMAGE_ZH || 'https://raw.githubusercontent.com/WinnieLineer/daily-diet/main/public/richmenu-2500x1686.jpg';
+  const imageUrl = `${baseImageUrl}${baseImageUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+  const imgRes = UrlFetchApp.fetch(imageUrl, { muteHttpExceptions: true, headers: { 'Cache-Control': 'no-cache' } });
   if (imgRes.getResponseCode() !== 200) {
     throw new Error(`下載中文選單圖片失敗: HTTP ${imgRes.getResponseCode()}`);
   }
@@ -208,8 +209,9 @@ function setupEnglishNativeCameraRichMenu(channelAccessToken, liffId, props) {
   console.log(`✅ 英文 Rich Menu 建立成功，ID: ${richMenuId}`);
 
   // 3. 自 GitHub 下載 2500x1686 英文選單圖片並上傳至 LINE
-  const imageUrl = RICH_MENU_IMAGE_EN || 'https://raw.githubusercontent.com/WinnieLineer/daily-diet/main/public/richmenu-en-2500x1686.jpg';
-  const imgRes = UrlFetchApp.fetch(imageUrl, { muteHttpExceptions: true });
+  const baseImageUrl = RICH_MENU_IMAGE_EN || 'https://raw.githubusercontent.com/WinnieLineer/daily-diet/main/public/richmenu-en-2500x1686.jpg';
+  const imageUrl = `${baseImageUrl}${baseImageUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+  const imgRes = UrlFetchApp.fetch(imageUrl, { muteHttpExceptions: true, headers: { 'Cache-Control': 'no-cache' } });
   if (imgRes.getResponseCode() !== 200) {
     throw new Error(`下載英文選單圖片失敗: HTTP ${imgRes.getResponseCode()}`);
   }
@@ -289,7 +291,8 @@ function switchUserRichMenuByLanguage(userId, lang, props) {
  * 刪除指定的圖文選單
  */
 function deleteRichMenu(richMenuId, channelAccessToken) {
-  const token = channelAccessToken || PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+  const props = PropertiesService.getScriptProperties();
+  const token = channelAccessToken || props.getProperty('CHANNEL_ACCESS_TOKEN') || props.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
   if (!token || !richMenuId) return;
   UrlFetchApp.fetch(`https://api.line.me/v2/bot/richmenu/${richMenuId}`, {
     method: 'delete',
@@ -302,7 +305,8 @@ function deleteRichMenu(richMenuId, channelAccessToken) {
  * 列出當前所有存在的圖文選單
  */
 function listRichMenus(channelAccessToken) {
-  const token = channelAccessToken || PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+  const props = PropertiesService.getScriptProperties();
+  const token = channelAccessToken || props.getProperty('CHANNEL_ACCESS_TOKEN') || props.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
   if (!token) return [];
   const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/richmenu/list', {
     headers: { 'Authorization': `Bearer ${token}` },
@@ -312,4 +316,36 @@ function listRichMenus(channelAccessToken) {
     return JSON.parse(res.getContentText()).richmenus || [];
   }
   return [];
+}
+
+/**
+ * 清理舊版圖文選單（保留最新中/英文選單），確保先前綁定過舊選單的用戶立即生效新版
+ */
+function cleanupOldRichMenus(channelAccessToken, props) {
+  if (!props) props = PropertiesService.getScriptProperties();
+  const token = channelAccessToken || props.getProperty('CHANNEL_ACCESS_TOKEN') || props.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
+  if (!token) return 0;
+
+  const keepIds = new Set([
+    props.getProperty('CURRENT_RICH_MENU_ID'),
+    props.getProperty('ENGLISH_RICH_MENU_ID')
+  ].filter(Boolean));
+
+  const menus = listRichMenus(token);
+  let deletedCount = 0;
+  for (const menu of menus) {
+    if (deletedCount >= 20) break;
+    if (menu && menu.richMenuId && !keepIds.has(menu.richMenuId)) {
+      try {
+        deleteRichMenu(menu.richMenuId, token);
+        deletedCount++;
+      } catch (err) {
+        console.warn(`刪除舊圖文選單失敗 (${menu.richMenuId}):`, err);
+      }
+    }
+  }
+  if (deletedCount > 0) {
+    console.log(`🧹 [Rich Menu] 已清理 ${deletedCount} 個舊版圖文選單`);
+  }
+  return deletedCount;
 }
