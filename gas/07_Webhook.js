@@ -3431,8 +3431,8 @@ function doPost(e) {
                 console.warn('更新後綁定/清理圖文選單警告:', bindErr);
               }
               const repMsg = isEn
-                ? `🎉 Dual Native Camera Rich Menus deployed successfully!\n\n🇨🇳 Chinese Menu ID: ${richMenuId}\n🇺🇸 English Menu ID: ${enRichMenuId || 'Active'}\n\n📸 Top-left button is bound to LINE Native Camera!\nWhen switching languages, the Rich Menu adapts automatically 🐼✨`
-                : `🎉 【原生相機圖文選單】已成功建立！\n\n🇨🇳 中文選單 ID: ${richMenuId}\n🇺🇸 英文選單 ID: ${enRichMenuId || '已建立'}\n\n📸 左上角已綁定 LINE 原生相機動作，點擊直接開相機！\n當切換語言至 English 時，系統會自動將圖文選單切換至英文版本 🐼✨\n\n💡 若手機尚未更新畫面：請關閉並重新打開此 LINE 聊天室即可！`;
+                ? `🎉 Dual Native Camera Rich Menus deployed successfully!\n\n🇹🇼 Chinese Menu ID: ${richMenuId}\n🇺🇸 English Menu ID: ${enRichMenuId || 'Active'}\n\n📸 Top-left button is bound to LINE Native Camera!\nWhen switching languages, the Rich Menu adapts automatically 🐼✨`
+                : `🎉 【原生相機圖文選單】已成功建立！\n\n🇹🇼 中文選單 ID: ${richMenuId}\n🇺🇸 英文選單 ID: ${enRichMenuId || '已建立'}\n\n📸 左上角已綁定 LINE 原生相機動作，點擊直接開相機！\n當切換語言至 English 時，系統會自動將圖文選單切換至英文版本 🐼✨\n\n💡 若手機尚未更新畫面：請關閉並重新打開此 LINE 聊天室即可！`;
               replyTextMessage(replyToken, repMsg, CHANNEL_ACCESS_TOKEN, userId, props);
             } catch (err) {
               replyTextMessage(replyToken, `❌ 部署圖文選單失敗：${err.message}`, CHANNEL_ACCESS_TOKEN, userId, props);
