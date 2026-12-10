@@ -130,21 +130,35 @@ return false;
 
 /**
 * 以 POST 呼叫 Graph API 的共用小工具。
+* 網路層例外（timeout、連線失敗）以前會直接 throw，讓整則訊息連同
+* 備援錯誤回覆一起靜默失敗；現在改為回傳 {success:false}，且重試一次。
 */
 function platformGraphPost_(url, token, payload) {
-const res = UrlFetchApp.fetch(url, {
-method: 'post',
-contentType: 'application/json',
-headers: { Authorization: 'Bearer ' + token},
-payload: JSON.stringify(payload),
-muteHttpExceptions: true
-});
-const code = res.getResponseCode();
-const body = res.getContentText() || '';
-if (code < 200 || code >= 300) {
-console.warn('⚠️ [Graph API 失敗] HTTP ' + code + ' ' + url + ': ' + body.slice(0, 300));
-}
-return { success: code >= 200 && code < 300, code: code, body: body};
+  var lastErr = null;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = UrlFetchApp.fetch(url, {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + token},
+        payload: JSON.stringify(payload),
+        muteHttpExceptions: true
+      });
+      const code = res.getResponseCode();
+      const body = res.getContentText() || '';
+      if (code < 200 || code >= 300) {
+        console.warn('⚠️ [Graph API 失敗] HTTP ' + code + ' ' + url + ': ' + body.slice(0, 300));
+      }
+      return { success: code >= 200 && code < 300, code: code, body: body};
+    } catch (err) {
+      lastErr = err;
+      console.warn('⚠️ [Graph API 連線異常] 第 ' + (attempt + 1) + ' 次 ' + url + ':', err);
+      if (attempt === 0) {
+        try { Utilities.sleep(1000); } catch (sleepErr) {}
+      }
+    }
+  }
+  return { success: false, code: 0, body: '', error: String(lastErr)};
 }
 
 /**
@@ -480,20 +494,33 @@ return out;
 }
 
 /**
-* 去重：Meta 會重試 webhook，同一 message id / wamid 在 10 分鐘內只處理一次，
+* 去重檢查：Meta 會重試 webhook，同一 message id / wamid 在 10 分鐘內只處理一次，
 * 避免重複記帳（與 LINE 的 LINE_EVENT_SEEN_* 機制相同概念）。
+* 注意：這裡只「檢查」，不標記。標記要等訊息處理完（回覆已發送）才由
+* platformEventMarkSeen_() 執行；若處理中途失敗、尚未回覆就不要標記，
+* 否則 Meta 的重試會被當成重複事件略過，使用者永遠收不到回覆。
 */
 function platformEventSeen_(platform, rawId) {
 if (!rawId) return false;
 try {
 const cache = CacheService.getScriptCache();
 const key = ('PLATFORM_EVENT_SEEN_' + platform + '_' + String(rawId)).slice(0, 250);
-if (cache.get(key)) return true;
-cache.put(key, 'processed', 600);
-return false;
+return !!cache.get(key);
 } catch (e) {
 return false;
 }
+}
+
+/**
+* 去重標記：訊息處理完成（回覆已發送）後才呼叫，10 分鐘內同一事件不再重複處理。
+*/
+function platformEventMarkSeen_(platform, rawId) {
+if (!rawId) return;
+try {
+const cache = CacheService.getScriptCache();
+const key = ('PLATFORM_EVENT_SEEN_' + platform + '_' + String(rawId)).slice(0, 250);
+cache.put(key, 'processed', 600);
+} catch (e) {}
 }
 
 // ========================================================
@@ -668,6 +695,11 @@ if (text === '今日' || text === '今日總結' || text === '今天' || text ==
 lower === 'today' || lower === 'summary' || lower === 'daily summary') {
 const todayLogs = getTodayLogs(userId, getTodayDateString(), props, userGistId);
 const goals = getUserGoals(userId, props, userGistId);
+let totCal = 0, totPro = 0, totWat = 0;
+todayLogs.forEach(function (l) { totCal += Number(l.calories) || 0; totPro += Number(l.protein) || 0; totWat += Number(l.water) || 0; });
+if (typeof recordSystemLog === 'function') {
+recordSystemLog('查詢總結', userId, text, '累計: ' + totCal + '卡 / ' + totPro + 'g蛋 / ' + totWat + 'ml水', '回傳今日總結 (共 ' + todayLogs.length + ' 餐 · 累計 ' + totCal + ' kcal · ' + totPro + 'g 蛋 · ' + totWat + 'ml 水)', ctx.platform);
+}
 sendPlatformText(ctx, platformFormatDailySummary_(userId, todayLogs, goals, isEn), props);
 return true;
 }
@@ -854,7 +886,18 @@ cleanFoodInput = shortDateMatch[3].trim();
 }
 
 // 💬 指令先行（今日 / 建議吃什麼 / 喝水 / 體重 / 說明 / 我的id / 語言）
+// 指令分派以前不在任何 try/catch 裡：getTodayLogs / getUserGoals 拋出例外時，
+// 整則訊息會直接掉進外層 catch，備援回覆又可能跟著失敗而完全靜默。
+// 現在指令層自己接住例外，立即回一則簡短錯誤訊息給使用者。
+try {
 if (handlePlatformTextCommand(ctx, cleanFoodInput, props, userGistId, githubPat, geminiApiKey, userLang, isEn)) {
+return;
+}
+} catch (cmdErr) {
+console.error('🚨 [' + platformLabel + '] 指令處理失敗:', cmdErr);
+sendPlatformText(ctx, isEn
+? '⚠️ Sorry, something went wrong while processing that command. Please try again!'
+: '⚠️ 抱歉，處理這個指令時發生問題，請再試一次！', props);
 return;
 }
 
@@ -932,10 +975,14 @@ return;
 // 沒有任何內容的事件（例如只有已讀回條）直接跳過
 if (!ctx.text &&!ctx.imageBase64 &&!ctx.audioBase64) return;
 handlePlatformMessage(ctx, props, geminiApiKey, githubPat);
+// 只有處理完成（回覆已發送）才標記已處理；中途失敗不標記，
+// Meta 重試時才能再跑一次，而不是被去重快取吞掉。
+platformEventMarkSeen_(ctx.platform, ctx.rawId);
 } catch (err) {
 console.error('🚨 [平台事件處理失敗] ' + ctx.platform + ' / ' + ctx.userId + ':', err);
 try {
-sendPlatformText(ctx, '⚠️ 抱歉，處理這則訊息時發生問題，請再試一次！', props);
+const fb = sendPlatformText(ctx, '⚠️ 抱歉，處理這則訊息時發生問題，請再試一次！', props);
+if (fb && fb.success) platformEventMarkSeen_(ctx.platform, ctx.rawId);
 } catch (sendErr) {}
 }
 });

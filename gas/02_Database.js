@@ -60,6 +60,46 @@ function userCacheRemove_(key) {
 }
 
 // ========================================================
+// ☁️ 單次訊息內的 Gist 備份共用快取 (Gist Backup Cache)
+// ========================================================
+// 同一則訊息處理中，getUserLanguage / getUserPersona / getUserGoals /
+// getTodayLogs 原本各打一次 GitHub Gist GET（同一份
+// daily-diet-backup.json），循序累加很容易超過 Meta webhook 約 20 秒
+// 的等待時間，導致「今日」這類指令逾時無回覆。
+// 此快取把同一份備份在記憶體內共用 60 秒：同一個 gistId 在 60 秒內
+// 只打一次 API，之後的讀取直接用快取。60 秒過期後自動重抓，
+// 所以跨訊息不會讀到超過 60 秒的舊資料；寫入（PATCH Gist）不走此快取。
+// 注意：呼叫端只讀取回傳的 backupData，不可原地修改它。
+var GIST_BACKUP_CACHE_TTL_MS = 60 * 1000;
+var GIST_BACKUP_CACHE_ = {};
+
+function getUserGistBackupData_(gistId, pat) {
+  if (!gistId || !pat) return null;
+  var now = Date.now();
+  var cached = GIST_BACKUP_CACHE_[gistId];
+  if (cached && (now - cached.fetchedAt) < GIST_BACKUP_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  try {
+    var gistUrl = 'https://api.github.com/gists/' + gistId;
+    var getRes = UrlFetchApp.fetch(gistUrl, {
+      headers: { 'Authorization': 'Bearer ' + pat, 'Accept': 'application/vnd.github+json' },
+      muteHttpExceptions: true
+    });
+    if (getRes.getResponseCode() !== 200) return null;
+    var parsed = JSON.parse(getRes.getContentText());
+    var content = parsed.files && parsed.files['daily-diet-backup.json'] && parsed.files['daily-diet-backup.json'].content;
+    if (!content) return null;
+    var backupData = JSON.parse(content);
+    GIST_BACKUP_CACHE_[gistId] = { fetchedAt: now, data: backupData };
+    return backupData;
+  } catch (e) {
+    console.warn('從 Gist 讀取備份失敗:', e);
+    return null;
+  }
+}
+
+// ========================================================
 // 🌐 使用者語言偏好 (Language)
 // ========================================================
 
@@ -73,21 +113,15 @@ function getUserLanguage(userId, props, userGistId, pat) {
     const token = pat || props.getProperty('GITHUB_PAT');
     if (gistId && token) {
       try {
-        const gistUrl = `https://api.github.com/gists/${gistId}`;
-        const getRes = UrlFetchApp.fetch(gistUrl, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/vnd.github+json' },
-          muteHttpExceptions: true
-        });
-        if (getRes.getResponseCode() === 200) {
-          const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-          if (content) {
-            const backupData = JSON.parse(content);
-            if (backupData.settings && Array.isArray(backupData.settings)) {
-              const l = backupData.settings.find(s => s.key === 'app_language' || s.key === 'language')?.value;
-              if (l) {
-                lang = l;
-                userCachePut_(`LANGUAGE_${userId}`, l);
-              }
+        // 與 getUserGoals / getTodayLogs 共用同一份 Gist 備份（60 秒快取），
+        // 同一則訊息內不再重複打 GitHub API。
+        const backupData = getUserGistBackupData_(gistId, token);
+        if (backupData) {
+          if (backupData.settings && Array.isArray(backupData.settings)) {
+            const l = backupData.settings.find(s => s.key === 'app_language' || s.key === 'language')?.value;
+            if (l) {
+              lang = l;
+              userCachePut_(`LANGUAGE_${userId}`, l);
             }
           }
         }
@@ -165,21 +199,14 @@ function getUserPersona(userId, props, userGistId, pat) {
     const token = pat || props.getProperty('GITHUB_PAT');
     if (gistId && token) {
       try {
-        const gistUrl = `https://api.github.com/gists/${gistId}`;
-        const getRes = UrlFetchApp.fetch(gistUrl, {
-          headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/vnd.github+json' },
-          muteHttpExceptions: true
-        });
-        if (getRes.getResponseCode() === 200) {
-          const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-          if (content) {
-            const backupData = JSON.parse(content);
-            if (backupData.settings && Array.isArray(backupData.settings)) {
-              const p = backupData.settings.find(s => s.key === 'panda_active_persona')?.value;
-              if (p) {
-                persona = p;
-                userCachePut_(`PERSONA_${userId}`, p);
-              }
+        // 與 getUserLanguage / getUserGoals / getTodayLogs 共用同一份 Gist 備份（60 秒快取）。
+        const backupData = getUserGistBackupData_(gistId, token);
+        if (backupData) {
+          if (backupData.settings && Array.isArray(backupData.settings)) {
+            const p = backupData.settings.find(s => s.key === 'panda_active_persona')?.value;
+            if (p) {
+              persona = p;
+              userCachePut_(`PERSONA_${userId}`, p);
             }
           }
         }
@@ -263,47 +290,41 @@ function getUserGoals(userId, props, userGistId) {
     const pat = props.getProperty('GITHUB_PAT');
     if (gistId && pat) {
       try {
-        const gistUrl = `https://api.github.com/gists/${gistId}`;
-        const getRes = UrlFetchApp.fetch(gistUrl, {
-          headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-          muteHttpExceptions: true
-        });
-        if (getRes.getResponseCode() === 200) {
-          const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-          if (content) {
-            const backupData = JSON.parse(content);
-            if (backupData.settings && Array.isArray(backupData.settings)) {
-              const gCal = backupData.settings.find(s => s.key === 'calorie_goal' || s.key === 'user_calories')?.value;
-              const gPro = backupData.settings.find(s => s.key === 'protein_goal' || s.key === 'user_protein')?.value;
-              const gWat = backupData.settings.find(s => s.key === 'water_goal' || s.key === 'user_water')?.value;
-              const gCarbs = backupData.settings.find(s => s.key === 'carbs_goal')?.value;
-              const gFat = backupData.settings.find(s => s.key === 'fat_goal')?.value;
-              const gShowCarbs = backupData.settings.find(s => s.key === 'show_carbs_fat')?.value;
-              const gFastEn = backupData.settings.find(s => s.key === 'fasting_enabled')?.value;
-              const gFastSt = backupData.settings.find(s => s.key === 'fasting_start')?.value;
-              const gFastEnd = backupData.settings.find(s => s.key === 'fasting_end')?.value;
+        // 與 getUserLanguage / getTodayLogs 共用同一份 Gist 備份（60 秒快取），
+        // 同一則訊息內不再重複打 GitHub API。
+        const backupData = getUserGistBackupData_(gistId, pat);
+        if (backupData) {
+          if (backupData.settings && Array.isArray(backupData.settings)) {
+            const gCal = backupData.settings.find(s => s.key === 'calorie_goal' || s.key === 'user_calories')?.value;
+            const gPro = backupData.settings.find(s => s.key === 'protein_goal' || s.key === 'user_protein')?.value;
+            const gWat = backupData.settings.find(s => s.key === 'water_goal' || s.key === 'user_water')?.value;
+            const gCarbs = backupData.settings.find(s => s.key === 'carbs_goal')?.value;
+            const gFat = backupData.settings.find(s => s.key === 'fat_goal')?.value;
+            const gShowCarbs = backupData.settings.find(s => s.key === 'show_carbs_fat')?.value;
+            const gFastEn = backupData.settings.find(s => s.key === 'fasting_enabled')?.value;
+            const gFastSt = backupData.settings.find(s => s.key === 'fasting_start')?.value;
+            const gFastEnd = backupData.settings.find(s => s.key === 'fasting_end')?.value;
 
-              if (gCal && !cal) { cal = Number(gCal); if (!isGeneric) userCachePut_(`CALORIE_GOAL_${userId}`, String(cal)); }
-              if (gPro && !pro) { pro = Number(gPro); if (!isGeneric) userCachePut_(`PROTEIN_GOAL_${userId}`, String(pro)); }
-              if (gWat && !wat) { wat = Number(gWat); if (!isGeneric) userCachePut_(`WATER_GOAL_${userId}`, String(wat)); }
-              if (gCarbs && !carbs) { carbs = Number(gCarbs); if (!isGeneric) userCachePut_(`CARBS_GOAL_${userId}`, String(carbs)); }
-              if (gFat && !fat) { fat = Number(gFat); if (!isGeneric) userCachePut_(`FAT_GOAL_${userId}`, String(fat)); }
-              if (gShowCarbs !== undefined && showCarbs === null) {
-                showCarbs = (gShowCarbs === true || gShowCarbs === 'true');
-                if (!isGeneric) userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(showCarbs));
-              }
-              if (gFastEn !== undefined && fastingEnabled === null) {
-                fastingEnabled = (gFastEn === true || gFastEn === 'true');
-                if (!isGeneric) userCachePut_(`FASTING_ENABLED_${userId}`, String(fastingEnabled));
-              }
-              if (gFastSt && !fastingStart) {
-                fastingStart = String(gFastSt);
-                if (!isGeneric) userCachePut_(`FASTING_START_${userId}`, fastingStart);
-              }
-              if (gFastEnd && !fastingEnd) {
-                fastingEnd = String(gFastEnd);
-                if (!isGeneric) userCachePut_(`FASTING_END_${userId}`, fastingEnd);
-              }
+            if (gCal && !cal) { cal = Number(gCal); if (!isGeneric) userCachePut_(`CALORIE_GOAL_${userId}`, String(cal)); }
+            if (gPro && !pro) { pro = Number(gPro); if (!isGeneric) userCachePut_(`PROTEIN_GOAL_${userId}`, String(pro)); }
+            if (gWat && !wat) { wat = Number(gWat); if (!isGeneric) userCachePut_(`WATER_GOAL_${userId}`, String(wat)); }
+            if (gCarbs && !carbs) { carbs = Number(gCarbs); if (!isGeneric) userCachePut_(`CARBS_GOAL_${userId}`, String(carbs)); }
+            if (gFat && !fat) { fat = Number(gFat); if (!isGeneric) userCachePut_(`FAT_GOAL_${userId}`, String(fat)); }
+            if (gShowCarbs !== undefined && showCarbs === null) {
+              showCarbs = (gShowCarbs === true || gShowCarbs === 'true');
+              if (!isGeneric) userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(showCarbs));
+            }
+            if (gFastEn !== undefined && fastingEnabled === null) {
+              fastingEnabled = (gFastEn === true || gFastEn === 'true');
+              if (!isGeneric) userCachePut_(`FASTING_ENABLED_${userId}`, String(fastingEnabled));
+            }
+            if (gFastSt && !fastingStart) {
+              fastingStart = String(gFastSt);
+              if (!isGeneric) userCachePut_(`FASTING_START_${userId}`, fastingStart);
+            }
+            if (gFastEnd && !fastingEnd) {
+              fastingEnd = String(gFastEnd);
+              if (!isGeneric) userCachePut_(`FASTING_END_${userId}`, fastingEnd);
             }
           }
         }
@@ -865,35 +886,29 @@ function getTodayLogs(userId, dateStr, props, userGistId) {
   const pat = props.getProperty('GITHUB_PAT');
   if (gistId && pat && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
     try {
-      const gistUrl = `https://api.github.com/gists/${gistId}`;
-      const getRes = UrlFetchApp.fetch(gistUrl, {
-        headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-        muteHttpExceptions: true
-      });
-      if (getRes.getResponseCode() === 200) {
-        const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-        if (content) {
-          const backupData = JSON.parse(content);
-          if (backupData.dietLogs && Array.isArray(backupData.dietLogs)) {
-            const todayFromGist = backupData.dietLogs.filter(l => l.date === dateStr);
-            if (todayFromGist.length > 0) {
-              let hasNewGistItems = false;
-              for (const gm of todayFromGist) {
-                const gmId = gm.id || gm.timestamp;
-                const exists = localLogs.some(lm => {
-                  const lmId = lm.id || lm.timestamp;
-                  if (gmId && lmId && String(gmId) === String(lmId)) return true;
-                  return lm.dish_name === gm.dish_name && (Number(lm.calories) === Number(gm.calories) || lm.time === gm.time);
-                });
-                if (!exists) {
-                  localLogs.push(gm);
-                  hasNewGistItems = true;
-                  console.log(`📥 [Gist ➔ LINE 回填] 成功將 Web 雲端餐點合併至 LINE 紀錄: ${gm.dish_name} (${gm.calories}卡)`);
-                }
+      // 與 getUserLanguage / getUserGoals 共用同一份 Gist 備份（60 秒快取），
+      // 同一則訊息內不再重複打 GitHub API。
+      const backupData = getUserGistBackupData_(gistId, pat);
+      if (backupData) {
+        if (backupData.dietLogs && Array.isArray(backupData.dietLogs)) {
+          const todayFromGist = backupData.dietLogs.filter(l => l.date === dateStr);
+          if (todayFromGist.length > 0) {
+            let hasNewGistItems = false;
+            for (const gm of todayFromGist) {
+              const gmId = gm.id || gm.timestamp;
+              const exists = localLogs.some(lm => {
+                const lmId = lm.id || lm.timestamp;
+                if (gmId && lmId && String(gmId) === String(lmId)) return true;
+                return lm.dish_name === gm.dish_name && (Number(lm.calories) === Number(gm.calories) || lm.time === gm.time);
+              });
+              if (!exists) {
+                localLogs.push(gm);
+                hasNewGistItems = true;
+                console.log(`📥 [Gist ➔ LINE 回填] 成功將 Web 雲端餐點合併至 LINE 紀錄: ${gm.dish_name} (${gm.calories}卡)`);
               }
-              if (hasNewGistItems || localLogs.length === 0) {
-                props.setProperty(todayKey, JSON.stringify(localLogs));
-              }
+            }
+            if (hasNewGistItems || localLogs.length === 0) {
+              props.setProperty(todayKey, JSON.stringify(localLogs));
             }
           }
         }
