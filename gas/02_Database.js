@@ -2737,6 +2737,32 @@ function handleAiModelFailure(model, statusCode, errSnippet, errObj, props, user
   }
 }
 
+/**
+ * 自動清理過期的 AI 每日用量紀錄。
+ * AI_QUOTA_YYYY-MM-DD 每天會新增一筆，程式只讀取今天那筆，
+ * 舊的留著只會讓 Script Properties 超過 50 筆、設定頁變成唯讀。
+ * 保留今天在內的最近 7 天，其餘一律刪除。只刪 AI_QUOTA_ 開頭、
+ * 日期格式正確且早於保留起日的 key，其他屬性一律不動。
+ * 失敗時只記 log，絕不影響本次用量記錄。
+ */
+function purgeOldAiQuotaProperties(props) {
+  try {
+    const p = props || PropertiesService.getScriptProperties();
+    const today = getTodayDateString();
+    const parts = today.split('-');
+    const todayMs = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    const keepFromMs = todayMs - 6 * 24 * 60 * 60 * 1000;
+    const keepFrom = Utilities.formatDate(new Date(keepFromMs), 'UTC', 'yyyy-MM-dd');
+    const allProps = p.getProperties();
+    Object.keys(allProps).forEach(function (key) {
+      const m = /^AI_QUOTA_(\d{4}-\d{2}-\d{2})$/.exec(key);
+      if (m && m[1] < keepFrom) p.deleteProperty(key);
+    });
+  } catch (e) {
+    console.warn('清理過期 AI_QUOTA 失敗:', e);
+  }
+}
+
 function recordAiUsageAttempt(model, isSuccess, props) {
   try {
     const p = props || PropertiesService.getScriptProperties();
@@ -2789,6 +2815,8 @@ function recordAiUsageAttempt(model, isSuccess, props) {
 
     stats.lastUpdated = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
     p.setProperty(key, JSON.stringify(stats));
+    // 每次記用量時順便清掉 7 天以前的舊紀錄，避免屬性無限累積
+    purgeOldAiQuotaProperties(p);
   } catch (e) {
     console.warn('記錄單次 AI 嘗試失敗:', e);
   }
