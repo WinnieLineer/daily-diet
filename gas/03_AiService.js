@@ -298,7 +298,15 @@ function getCandidateGeminiApiKeys(providedApiKey, props) {
  * 2. 內層：遍歷模型清單 (3.5-flash-lite ➔ 3.1-flash-lite ➔ 2.5-flash-lite 等)
  * 3. 遇 401 授權失敗 (服務帳號刪除/停用、Key 無效) 時，立即切換金鑰，絕不重複使用無效金鑰盲試模型
  * 4. 遇 429 配額用盡時，優先輪替金鑰獲取全新配額，次選模型降級
+ * 5. ⏱️ 總時限保護 (2026-12-10 修復：單次 doPost 曾因 cascade 無時限燒到 302 秒/360 秒超時)：
+ *    傳入 timeBudgetMs (預設 20000ms)，每次嘗試前檢查已耗時，超限即停止並回傳最後的錯誤，
+ *    絕不讓一次訊息處理在 Gemini 重試上燒掉數分鐘。注意 UrlFetchApp 單次呼叫本身
+ *    最多仍可能佔用約 60 秒 (GAS 平台上限，無法中斷)，因此總時限是「嘗試之間」的護欄，
+ *    最壞情況約為 1 次卡住的呼叫 (60 秒) + 預算內的其他嘗試。
+ * 6. 🔑 金鑰輪替只用於 429 配額用盡或 401/403 授權失效；其他錯誤 (404 模型不存在、
+ *    500 等) 不會換金鑰重試全部模型，因為換金鑰也解決不了這類問題。
  * @param {Object} options
+ * @param {number} [options.timeBudgetMs] 本次 cascade 的總耗時上限 (毫秒)，預設 20000
  * @returns {Object}
  */
 function callGeminiRequestCascade(options) {
@@ -309,8 +317,13 @@ function callGeminiRequestCascade(options) {
     payload,
     operationName = 'Gemini請求',
     userId = 'system',
-    callerInfo = null
+    callerInfo = null,
+    timeBudgetMs = 20000
   } = options;
+
+  const cascadeStartTime = Date.now();
+  const budgetMs = (typeof timeBudgetMs === 'number' && timeBudgetMs > 0) ? timeBudgetMs : 20000;
+  const isBudgetExceeded = function() { return (Date.now() - cascadeStartTime) >= budgetMs; };
 
   const candidateKeys = getCandidateGeminiApiKeys(apiKey, props);
   if (candidateKeys.length === 0) {
@@ -323,14 +336,21 @@ function callGeminiRequestCascade(options) {
 
   const failedAttempts = [];
   let lastFatalAuthSnippet = '';
+  let timeBudgetExceeded = false;
 
   for (let k = 0; k < candidateKeys.length; k++) {
     const currentKey = candidateKeys[k];
     const maskedKey = currentKey.length > 8 ? `${currentKey.slice(0, 4)}...${currentKey.slice(-4)}` : 'Key';
     let keyAuthFailed = false;
+    let keyHadQuotaFailure = false; // 本把金鑰是否遇過 429
 
     for (let m = 0; m < dynamicModels.length; m++) {
       if (keyAuthFailed) break;
+      if (isBudgetExceeded()) {
+        timeBudgetExceeded = true;
+        console.warn(`⏱️ [Gemini Cascade] ${operationName} 已達總時限 ${budgetMs}ms，停止重試 (已試 ${failedAttempts.length} 次)。`);
+        break;
+      }
 
       const model = dynamicModels[m];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${currentKey}`;
@@ -372,7 +392,9 @@ function callGeminiRequestCascade(options) {
             rawText: rawText,
             model_used: model,
             key_used: maskedKey,
-            failed_attempts: failedAttempts
+            failed_attempts: failedAttempts,
+            elapsedMs: Date.now() - cascadeStartTime,
+            timeBudgetExceeded: false
           };
         }
 
@@ -386,6 +408,9 @@ function callGeminiRequestCascade(options) {
         }
 
         failedAttempts.push({ model: model, status: statusCode, error: errSnippet.slice(0, 150), key: maskedKey });
+
+        // 429 = 配額用盡：記下來，稍後可輪替金鑰；其他狀態碼換金鑰也沒用
+        if (statusCode === 429) keyHadQuotaFailure = true;
 
         // 偵測是否為致命的身分驗證/服務帳號刪除錯誤
         const isAuthFatal = (statusCode === 401) || 
@@ -405,6 +430,13 @@ function callGeminiRequestCascade(options) {
           recordAiUsageAttempt(model, false, props);
         }
 
+        // 本次嘗試失敗後已超總時限：不再試下一個模型/金鑰
+        if (isBudgetExceeded()) {
+          timeBudgetExceeded = true;
+          console.warn(`⏱️ [Gemini Cascade] ${operationName} 已達總時限 ${budgetMs}ms，停止重試 (已試 ${failedAttempts.length} 次)。`);
+          break;
+        }
+
       } catch (err) {
         const errMsg = err.message || '未知網路異常';
         failedAttempts.push({ model: model, status: 'EXC', error: errMsg.slice(0, 150), key: maskedKey });
@@ -414,24 +446,37 @@ function callGeminiRequestCascade(options) {
         } else if (typeof recordAiUsageAttempt === 'function') {
           recordAiUsageAttempt(model, false, props);
         }
+        if (isBudgetExceeded()) {
+          timeBudgetExceeded = true;
+          console.warn(`⏱️ [Gemini Cascade] ${operationName} 已達總時限 ${budgetMs}ms，停止重試 (已試 ${failedAttempts.length} 次)。`);
+          break;
+        }
       }
     }
+
+    if (timeBudgetExceeded) break;
+    // 金鑰輪替只用於 429 配額用盡或 401/403 授權失效；其他錯誤換金鑰重試全部模型也沒用，直接結束
+    if (!keyAuthFailed && !keyHadQuotaFailure) break;
   }
 
-  // 全部金鑰與模型皆嘗試耗盡
+  // 全部金鑰與模型皆嘗試耗盡 (或總時限已到)
   const consolidatedError = failedAttempts.map(function(a) { 
     return `[${a.model} (${a.key || 'key'}): ${a.status || 'ERR'}] ${a.error}`; 
   }).join(' ➔ ');
 
   const finalMsg = lastFatalAuthSnippet
     ? `Gemini API 金鑰失效或綁定之 Google 服務帳戶已遭刪除/停用 (${lastFatalAuthSnippet.slice(0, 120)}) ➔ [嘗試紀錄: ${consolidatedError}]`
-    : consolidatedError;
+    : (timeBudgetExceeded
+      ? `Gemini 呼叫已達總時限 ${budgetMs}ms 而停止 (已試 ${failedAttempts.length} 次) ➔ [嘗試紀錄: ${consolidatedError}]`
+      : consolidatedError);
 
   return {
     success: false,
     failedAttempts: failedAttempts,
     consolidatedError: finalMsg,
-    isAuthFatal: !!lastFatalAuthSnippet
+    isAuthFatal: !!lastFatalAuthSnippet,
+    timeBudgetExceeded: timeBudgetExceeded,
+    elapsedMs: Date.now() - cascadeStartTime
   };
 }
 
@@ -439,7 +484,7 @@ function callGeminiRequestCascade(options) {
 // 📸 Gemini 多模態照片辨識
 // ========================================================
 
-function analyzeMealWithGemini(base64Image, apiKey, userId, props, userGistId, pat) {
+function analyzeMealWithGemini(base64Image, apiKey, userId, props, userGistId, pat, timeBudgetMs) {
   const baseModels = (typeof VISION_GEMINI_MODELS !== 'undefined' && VISION_GEMINI_MODELS.length) 
     ? VISION_GEMINI_MODELS 
     : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
@@ -580,7 +625,8 @@ ${schemaBlock}`;
     props: props,
     payload: payload,
     operationName: '照片辨識',
-    userId: userId
+    userId: userId,
+    timeBudgetMs: (typeof timeBudgetMs === 'number' && timeBudgetMs > 0) ? timeBudgetMs : 20000
   });
 
   if (!callRes.success) {
@@ -635,7 +681,7 @@ ${schemaBlock}`;
 // 💬 Gemini 文字/語音輸入自然語言分析
 // ========================================================
 
-function parseTextWithGemini(text, apiKey, userId, props, userGistId, pat) {
+function parseTextWithGemini(text, apiKey, userId, props, userGistId, pat, timeBudgetMs) {
   const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length) 
     ? TEXT_GEMINI_MODELS 
     : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
@@ -788,7 +834,8 @@ Do NOT wrap in markdown backticks.`;
     props: props,
     payload: payload,
     operationName: '文字記餐',
-    userId: userId
+    userId: userId,
+    timeBudgetMs: (typeof timeBudgetMs === 'number' && timeBudgetMs > 0) ? timeBudgetMs : 20000
   });
 
   if (!callRes.success) {

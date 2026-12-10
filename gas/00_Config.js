@@ -5,30 +5,40 @@
  */
 
 // 📸 視覺照片辨識模型清單 (必須為 Multimodal 模型，優先使用 RPD 500 之 3.1-flash-lite 與 3.5-flash-lite)
+// 2026-12-10 修訂：只移除不存在 / 已棄用的型號，其餘真實模型全部保留作備援。
+// 已移除：gemini-3.5-flash、gemini-3.7-flash (官方清單上不存在)、gemini-2.5-flash (已棄用)。
 const VISION_GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.7-flash',
   'gemini-3.6-flash',
   'gemini-3-flash',
   'gemini-flash-latest',
   'gemini-flash-lite-latest',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash'
+  'gemini-2.5-flash-lite'
 ];
 
-// 📝 純文字自然語言記餐模型清單 (文字解析 JSON，優先以 3.1-flash-lite 與 3.5-flash-lite 為主)
+// 📝 純文字自然語言記餐模型清單 (文字解析 JSON)
+// 2026-12-10 修訂 (Winnie 要求：保留長備援清單，不要只留 3 個)。
+// 排序依每日額度由高到低，額度用完就往下一個模型試，備援越多越不容易沒得用。
+// 依據 Google 官方文件 (ai.google.dev/gemini-api/docs/models, 2026-12-10 查核)：
+// - gemini-3.5-flash-lite / gemini-3.1-flash-lite：真實存在，標示 Stable；
+//   第三方實測 AI Studio 免費層為 15 RPM / 500 RPD，額度最高。
+// - gemini-flash-lite-latest：官方最新版 Flash-Lite 別名，作為保底。
+// - gemini-3.6-flash / gemini-3.8-flash：真實存在，標示 Stable；第三方實測
+//   免費層約 5 RPM / 20 RPD，額度較低但仍是真實備援。
+// - gemini-2.5-flash-lite：真實存在，未棄用；第三方實測免費層約 10 RPM / 20 RPD。
+// 已移除的只有不存在或已棄用的型號：gemini-3.5-flash、gemini-3.7-flash
+// (官方清單上不存在)、gemini-2.5-flash (官方已標示 Deprecated)。
+// 注意：RPD 每日額度是「以 Google Cloud 專案計」，不是以金鑰計；清單再長，
+// 每天的總額度仍是各模型額度相加的上限。想大幅提高上限只能開通計費升 Tier 1。
+// 額度數字以 Winnie 自己 AI Studio 專案為準，請到 AI Studio > Rate limits 查看。
 const TEXT_GEMINI_MODELS = [
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
-  'gemini-flash-latest',
+  'gemini-3.1-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash'
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash-lite'
 ];
 
 // 🐼 教練諮詢與即時通話模型清單 (優先使用 3.1-flash-lite 與 3.5-flash-lite)

@@ -4397,14 +4397,21 @@ function doPost(e) {
             const isHistorical = targetMealDate !== getTodayDateString();
             const logType = event._isAudioInput ? '語音記餐' : (isHistorical ? '補記歷史' : '文字辨識');
             const logInput = event._isAudioInput ? `🎙️ 語音: "${userText}"` : userText;
-            recordSystemLog(
-              logType, 
-              userId, 
-              logInput, 
-              `[${usedModel}${fallbackNote}] ${analysis.dish_name} (${analysis.calories}卡 / ${analysis.protein}g蛋 / ${analysis.water || 0}ml水)${isHistorical ? ' ➔ ' + targetMealDate : ''}`, 
-              `[模型: ${usedModel}] 回傳確認卡片：【${analysis.dish_name}】${analysis.calories} kcal · ${analysis.protein}g 蛋 · ${analysis.carbs || 0}g 碳 · ${analysis.fat || 0}g 脂 (${targetMealDate})`
-            );
+            // 2026-12-10 慢速修復：先回確認卡片給用戶，再寫系統日誌。
+            // recordSystemLog 會開試算表 + 讀寫十多個屬性，很慢，不能擋在回覆前面。
+            // 日誌寫入失敗也不應影響已送出的回覆，故用 try/catch 包住。
             replyMealConfirmCard(replyToken, meal, LIFF_ID, userGistId, CHANNEL_ACCESS_TOKEN, userId, props);
+            try {
+              recordSystemLog(
+                logType,
+                userId,
+                logInput,
+                `[${usedModel}${fallbackNote}] ${analysis.dish_name} (${analysis.calories}卡 / ${analysis.protein}g蛋 / ${analysis.water || 0}ml水)${isHistorical ? ' ➔ ' + targetMealDate : ''}`,
+                `[模型: ${usedModel}] 回傳確認卡片：【${analysis.dish_name}】${analysis.calories} kcal · ${analysis.protein}g 蛋 · ${analysis.carbs || 0}g 碳 · ${analysis.fat || 0}g 脂 (${targetMealDate})`
+              );
+            } catch (logErr) {
+              console.warn('⚠️ 記餐後寫系統日誌失敗 (卡片已回覆，不影響用戶):', logErr);
+            }
           }
         }
       }

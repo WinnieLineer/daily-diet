@@ -1050,7 +1050,7 @@ return;
 // 📸 照片：Gemini 辨識 -> 存檔 -> 純文字確認
 if (ctx.imageBase64) {
 try {
-const analysis = analyzeMealWithGemini(ctx.imageBase64, geminiApiKey, userId, props, userGistId, githubPat);
+const analysis = analyzeMealWithGemini(ctx.imageBase64, geminiApiKey, userId, props, userGistId, githubPat, 15000);
 const goals = getUserGoals(userId, props, userGistId);
 if (goals.fasting_enabled && typeof isOutsideEatingWindow === 'function' &&
 isOutsideEatingWindow(new Date(), goals.fasting_start, goals.fasting_end)) {
@@ -1123,7 +1123,7 @@ return;
 
 // 🍽️ 其餘文字：Gemini 判斷是否為食物，是就記錄，否就回覆對話
 try {
-const analysis = parseTextWithGemini(cleanFoodInput || userText, geminiApiKey, userId, props, userGistId, githubPat);
+const analysis = parseTextWithGemini(cleanFoodInput || userText, geminiApiKey, userId, props, userGistId, githubPat, 15000);
 if (analysis.is_food === false) {
 const defaultReply = isEn
 ? "Hello! I am your AI Panda Nutrition Coach 🐼. Send me a meal photo or type a food name anytime, and I'll calculate calories and nutrients for you!"
