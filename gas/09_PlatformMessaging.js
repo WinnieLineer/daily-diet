@@ -598,9 +598,14 @@ const title = isEn? '🍽️ What to eat next?': '🍽️ 下一餐吃什麼？'
 return title + '\n' + lines.join('\n');
 }
 
-function platformHelpText_(isEn) {
+/**
+* 使用說明文字。標題只提使用者所在的平台（Messenger 用戶不該看到 WhatsApp，
+* 反之亦然），其餘指令內容兩邊相同。
+*/
+function platformHelpText_(isEn, platform) {
+const platformName = platform === 'whatsapp'? 'WhatsApp': 'Messenger';
 if (isEn) {
-return '🐼 Daily-Diet Panda Coach — commands (Messenger / WhatsApp)\n' +
+return '🐼 Daily-Diet Panda Coach — commands (' + platformName + ')\n' +
 '· Send a food photo: I will analyze it and log it.\n' +
 '· Type a dish name, e.g. "Chicken bento 600 kcal": I will log it.\n' +
 '· 今日 / Today: show today\'s summary.\n' +
@@ -610,7 +615,7 @@ return '🐼 Daily-Diet Panda Coach — commands (Messenger / WhatsApp)\n' +
 '· 中文 / English: switch language.\n' +
 '· 我的id: show your platform user ID.';
 }
-return '🐼 Daily-Diet 熊貓教練 — Messenger / WhatsApp 指令\n' +
+return '🐼 Daily-Diet 熊貓教練 — ' + platformName + ' 指令\n' +
 '· 傳餐點照片：我會辨識並幫你記錄。\n' +
 '· 直接輸入食物名稱，例如「雞腿便當 600卡」：我會幫你記錄。\n' +
 '· 今日：查看今日總結。\n' +
@@ -674,7 +679,7 @@ return true;
 
 // 💡 說明
 if (text === '說明' || text === '幫助' || text === '指令' || text === '功能' || lower === 'help' || lower === 'guide') {
-sendPlatformText(ctx, platformHelpText_(isEn), props);
+sendPlatformText(ctx, platformHelpText_(isEn, ctx.platform), props);
 return true;
 }
 
