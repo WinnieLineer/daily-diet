@@ -3,9 +3,16 @@
 * 09_PlatformMessaging.js - Messenger / WhatsApp Webhook 與訊息收發
 * ========================================================
 *
-* v1 目標：讓 Messenger 與 WhatsApp 擁有與 LINE 相同的「核心記錄功能」，
-* 以純文字回覆呈現（LINE 的 Flex 卡片、Rich Menu、Quick Reply 氣泡在
-* 這兩個平台上不存在，故 v1 不移植 Flex，只做文字版）。
+* v2 目標（2026-12-10）：在 v1 純文字基礎上加上可點按的互動元件，
+* 讓使用者不用自己打字：
+* - Messenger：各主要回覆掛快速回覆（今日 / 建議吃什麼 / 喝水 500 / 體重），
+*   「今日」改用通用範本輪播卡片（總結卡 + 每餐一卡），失敗時自動退回純文字。
+* - WhatsApp：各主要回覆掛互動按鈕（上限 3 個），「說明」改用選單列表訊息；
+*   內文超過 1024 字時先傳純文字，再補一則按鈕訊息（互動訊息內文上限 1024 字，
+*   不可直接截斷長文）。
+* 按鈕 / 快速回覆 / 選單的 payload 一律是可直接執行的指令文字
+* （例如「今日」），由既有的 postback / quick_reply / button_reply / list_reply
+* 正規化路徑轉回指令，不新增指令格式。
 *
 * 架構：
 * Meta webhook (Messenger / WhatsApp)
@@ -38,8 +45,13 @@
 * 沿用既有屬性：GEMINI_API_KEY、GITHUB_PAT。
 * ⚠️ 絕對不要把真正的 token / secret 寫進程式碼或文件裡。
 *
-* 已知限制（v1）：
-* - 只回純文字，沒有 Flex 卡片、Rich Menu、按鈕 postback 對等功能。
+* 已知限制（v1/v2）：
+* - v1 只回純文字，沒有 Flex 卡片、Rich Menu、按鈕 postback 對等功能；
+*   v2 補上 Messenger 快速回覆 + 通用範本輪播、WhatsApp 互動按鈕 + 選單列表，
+*   但仍不移植 LINE Flex 卡片的完整版面（兩平台沒有 Flex）。
+* - WhatsApp 互動按鈕上限 3 個、互動訊息內文上限 1024 字；
+*   選單列表每列標題上限 24 字、最多 10 列；互動訊息只在 24 小時客服窗口內可用，
+*   窗口外發送失敗時自動退回純文字（純文字在窗口外同樣可能失敗，屬平台限制）。
 * - Messenger 傳送的訊息有 24 小時回覆窗口限制；超過 24 小時未互動
 * 就不能主動回覆（需等用戶先傳訊息）。
 * - WhatsApp 同樣有 24 小時客服窗口限制；超過 24 小時只能用範本訊息
@@ -224,7 +236,7 @@ return last;
 * @param {string} text 要傳的文字
 * @param {GoogleAppsScript.Properties.Properties} props
 * @param {Array<{id:string,title:string}>} [buttons] 選填，最多 3 個，title 最多 20 字；
-* 超過 3 個時自動降級為純文字加編號清單。
+* 內文超過 1024 字或超過 3 個按鈕時改走純文字（互動訊息內文上限 1024 字，不截斷）。
 */
 function sendWhatsAppText(phone, text, props, buttons) {
 if (!phone ||!text) return { success: false, error: '缺少電話號碼或文字'};
@@ -237,8 +249,10 @@ return { success: false, error: 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未
 }
 const cleanPhone = String(phone).replace(/^\+/, '').replace(/[^0-9]/g, '');
 const url = PLATFORM_GRAPH_BASE_URL + '/' + encodeURIComponent(phoneNumberId) + '/messages';
-// 有 1~3 個按鈕時用互動訊息，否則用純文字（WhatsApp 互動按鈕上限 3 個）
-if (buttons && buttons.length > 0 && buttons.length <= 3) {
+// 有 1~3 個按鈕且內文在 1024 字內時用互動訊息（WhatsApp 互動按鈕上限 3 個、
+// 內文上限 1024 字）；內文過長時不截斷，改走下方純文字流程，
+// 再由 sendPlatformTextWithActions() 補一則按鈕訊息。
+if (buttons && buttons.length > 0 && buttons.length <= 3 && String(text).length <= 1024) {
 const res = platformGraphPost_(url, token, {
 messaging_product: 'whatsapp',
 recipient_type: 'individual',
@@ -254,7 +268,8 @@ return { type: 'reply', reply: { id: String(b.id || b.title || '').slice(0, 256)
 }
 }
 });
-return res;
+// 互動訊息發送失敗（例如已超過 24 小時客服窗口）時退回純文字。
+if (res && res.success) return res;
 }
 let last = { success: false};
 const chunks = platformSplitText_(text, 4000);
@@ -288,6 +303,193 @@ return sendWhatsAppText(ctx.userId.replace(/^WA:/, ''), text, props, quickReplie
 }
 console.warn('⚠️ [平台傳送] 未知平台：' + ctx.platform);
 return { success: false, error: '未知平台：' + ctx.platform};
+}
+
+// ========================================================
+// 2b. v2 互動元件：快速回覆 / 輪播卡片 / 互動按鈕 / 選單列表
+// ========================================================
+
+/**
+* 主選單動作：各平台共用的可點按指令。
+* payload / id 一律是可直接執行的指令文字（例如「今日」），
+* 由既有的 postback / quick_reply / button_reply / list_reply 正規化路徑轉回指令。
+* Messenger 快速回覆上限 13 個、標題上限 20 字；
+* WhatsApp 互動按鈕上限 3 個、標題上限 20 字。
+*/
+function platformMainActions_() {
+return [
+{ id: '今日', title: '今日', payload: '今日' },
+{ id: '建議吃什麼', title: '建議吃什麼', payload: '建議吃什麼' },
+{ id: '喝水 500', title: '喝水 500', payload: '喝水 500' },
+{ id: '體重', title: '體重', payload: '體重' }
+];
+}
+
+function platformWhatsAppActions_() {
+return platformMainActions_().slice(0, 3);
+}
+
+/**
+* Messenger 通用範本輪播卡片（generic template）。
+* 元素上限 10 個、標題上限 80 字、副標題上限 80 字、每卡按鈕上限 3 個。
+* 按鈕為 postback，按下後以 payload 回傳到 webhook（已由正規化處理）。
+* @param {Array<{title:string,subtitle:string,buttons?:Array<{title:string,payload:string}>}>} elements
+*/
+function sendMessengerGenericTemplate_(psid, elements, props) {
+if (!psid || !elements || elements.length === 0) return { success: false, error: '缺少 psid 或卡片' };
+if (!props) props = PropertiesService.getScriptProperties();
+const token = props.getProperty('FB_PAGE_ACCESS_TOKEN') || '';
+if (!token) {
+console.warn('⚠️ [Messenger] FB_PAGE_ACCESS_TOKEN 尚未設定，無法傳送輪播卡片');
+return { success: false, error: 'FB_PAGE_ACCESS_TOKEN 未設定' };
+}
+const els = elements.slice(0, 10).map(function (el) {
+const out = {
+title: String(el.title || '').slice(0, 80),
+subtitle: String(el.subtitle || '').slice(0, 80)
+};
+if (el.buttons && el.buttons.length > 0) {
+out.buttons = el.buttons.slice(0, 3).map(function (b) {
+return { type: 'postback', title: String(b.title || '').slice(0, 20), payload: String(b.payload || b.title || '') };
+});
+}
+return out;
+});
+return platformGraphPost_(
+PLATFORM_GRAPH_BASE_URL + '/me/messages',
+token,
+{
+recipient: { id: String(psid) },
+messaging_type: 'RESPONSE',
+message: { attachment: { type: 'template', payload: { template_type: 'generic', elements: els } } }
+}
+);
+}
+
+/**
+* WhatsApp 選單列表訊息（interactive list）。
+* 內文上限 1024 字、按鈕文字上限 20 字、每列標題上限 24 字、
+* 列說明上限 72 字、最多 10 列。點選後以 list_reply.id 回傳到 webhook。
+*/
+function sendWhatsAppList_(phone, bodyText, buttonText, rows, props) {
+if (!phone || !bodyText || !rows || rows.length === 0) return { success: false, error: '缺少參數' };
+if (!props) props = PropertiesService.getScriptProperties();
+const token = props.getProperty('WHATSAPP_TOKEN') || '';
+const phoneNumberId = props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '';
+if (!token || !phoneNumberId) {
+console.warn('⚠️ [WhatsApp] WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 尚未設定，無法傳送選單');
+return { success: false, error: 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未設定' };
+}
+const cleanPhone = String(phone).replace(/^\+/, '').replace(/[^0-9]/g, '');
+return platformGraphPost_(
+PLATFORM_GRAPH_BASE_URL + '/' + encodeURIComponent(phoneNumberId) + '/messages',
+token,
+{
+messaging_product: 'whatsapp',
+recipient_type: 'individual',
+to: cleanPhone,
+type: 'interactive',
+interactive: {
+type: 'list',
+body: { text: String(bodyText).slice(0, 1024) },
+action: {
+button: String(buttonText || '選單').slice(0, 20),
+sections: [{
+title: '功能選單',
+rows: rows.slice(0, 10).map(function (r) {
+return {
+id: String(r.id || r.title || '').slice(0, 200),
+title: String(r.title || '').slice(0, 24),
+description: String(r.description || '').slice(0, 72)
+};
+})
+}]
+}
+}
+}
+);
+}
+
+/**
+* WhatsApp 補發一則短按鈕訊息（內文只有「👇 點按鈕繼續：」）。
+* 用在主內文超過 1024 字、無法直接掛互動按鈕時：先傳純文字，再補這則。
+*/
+function sendWhatsAppButtonsFollowUp_(phone, props, buttons) {
+const list = (buttons && buttons.length > 0 ? buttons : platformWhatsAppActions_()).slice(0, 3);
+return sendWhatsAppText(phone, '👇 點按鈕繼續：', props, list);
+}
+
+/**
+* 依平台傳文字並掛上可點按的主選單：
+* Messenger 掛快速回覆（4 個）；WhatsApp 掛互動按鈕（3 個）。
+* WhatsApp 內文超過 1024 字時，sendWhatsAppText 會先走純文字，
+* 成功後再補一則按鈕訊息（互動訊息內文上限 1024 字，不可截斷長文）。
+* 內文的純文字本體不變，只附加可點按的動作。
+*/
+function sendPlatformTextWithActions(ctx, text, props) {
+if (!ctx || !ctx.userId) return { success: false, error: '缺少 ctx.userId' };
+if (ctx.platform === 'messenger') {
+return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, platformMainActions_());
+}
+if (ctx.platform === 'whatsapp') {
+const phone = ctx.userId.replace(/^WA:/, '');
+const res = sendWhatsAppText(phone, text, props, platformWhatsAppActions_());
+if (res && res.success && String(text || '').length > 1024) {
+sendWhatsAppButtonsFollowUp_(phone, props, platformWhatsAppActions_());
+}
+return res;
+}
+return sendPlatformText(ctx, text, props);
+}
+
+/**
+* 「今日」輪播卡片的元素：首卡為總結卡（總熱量 / 蛋白質 / 喝水量），
+* 之後每餐一卡（最多 9 餐，總卡數上限 10）。
+*/
+function platformDailySummaryCarouselElements_(todayLogs, goals, isEn, dateStr) {
+let totalCal = 0, totalPro = 0, totalWat = 0;
+(todayLogs || []).forEach(function (l) {
+totalCal += Number(l.calories) || 0;
+totalPro += Number(l.protein) || 0;
+totalWat += Number(l.water) || 0;
+});
+const targetCal = Number(goals.calories) || 2000;
+const targetPro = Number(goals.protein) || 100;
+const elements = [{
+title: (isEn ? '📊 Daily Summary ' : '📊 今日總結 ') + dateStr,
+subtitle: (isEn ? 'Total: ' : '總計：') + totalCal + ' / ' + targetCal +
+(isEn ? ' kcal · ' : ' 大卡 · ') + totalPro + ' / ' + targetPro + 'g ' +
+(isEn ? 'protein' : '蛋白質') + ' · 💧 ' + totalWat + 'ml',
+buttons: [
+{ title: '建議吃什麼', payload: '建議吃什麼' },
+{ title: '喝水 500', payload: '喝水 500' }
+]
+}];
+(todayLogs || []).slice(0, 9).forEach(function (l) {
+elements.push({
+title: String(l.dish_name || '').slice(0, 80),
+subtitle: String(l.time || '') + ' · ' + (Number(l.calories) || 0) +
+(isEn ? ' kcal / ' : ' 大卡 / ') + (Number(l.protein) || 0) + 'g'
+});
+});
+return elements;
+}
+
+/**
+* 傳「今日」總結：Messenger 有紀錄時先試輪播卡片，
+* 卡片失敗（或無紀錄）時退回純文字 + 可點按主選單；WhatsApp 直接走純文字 + 按鈕。
+*/
+function sendPlatformDailySummary_(ctx, todayLogs, goals, isEn, props) {
+if (ctx.platform === 'messenger' && todayLogs && todayLogs.length > 0) {
+const res = sendMessengerGenericTemplate_(
+ctx.userId.replace(/^FB:/, ''),
+platformDailySummaryCarouselElements_(todayLogs, goals, isEn, getTodayDateString()),
+props
+);
+if (res && res.success) return res;
+console.warn('⚠️ [Messenger] 今日輪播卡片傳送失敗，改回純文字');
+}
+return sendPlatformTextWithActions(ctx, platformFormatDailySummary_(ctx.userId, todayLogs, goals, isEn), props);
 }
 
 // ========================================================
@@ -671,27 +873,40 @@ const lower = text.toLowerCase();
 
 // 🆔 我的 ID
 if (text === '我的id' || text === '我的ID' || lower === 'my id' || lower === 'userid' || lower === 'uid') {
-sendPlatformText(ctx, isEn
+sendPlatformTextWithActions(ctx, isEn
 ? '🆔 Your platform user ID:\n' + userId + '\n(Use it when asking the maintainer to look up your records.)'
 : '🆔 你的平台用戶 ID：\n' + userId + '\n（找維護者查紀錄時可以用這個 ID。）', props);
 return true;
 }
 
-// 💡 說明
+// 💡 說明：Messenger 掛快速回覆；WhatsApp 用選單列表訊息，失敗時退回按鈕 / 純文字
 if (text === '說明' || text === '幫助' || text === '指令' || text === '功能' || lower === 'help' || lower === 'guide') {
-sendPlatformText(ctx, platformHelpText_(isEn, ctx.platform), props);
+if (ctx.platform === 'whatsapp') {
+const listRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), platformHelpText_(isEn, ctx.platform), '功能選單', [
+{ id: '今日', title: '今日', description: isEn ? "Today's summary" : '查看今日總結' },
+{ id: '建議吃什麼', title: '建議吃什麼', description: isEn ? 'AI meal recommendation' : 'AI 推薦下一餐' },
+{ id: '喝水 500', title: '喝水 500', description: isEn ? 'Log 500ml water' : '記錄喝水 500ml' },
+{ id: '體重', title: '體重', description: isEn ? 'Weight history' : '查看體重紀錄' },
+{ id: '我的id', title: '我的id', description: isEn ? 'Show my user ID' : '查看平台用戶 ID' }
+], props);
+if (!listRes || !listRes.success) {
+sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props);
+}
+} else {
+sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props);
+}
 return true;
 }
 
 // 🌐 語言切換
 if (text === '中文' || lower === 'chinese') {
 if (typeof setUserLanguage === 'function') setUserLanguage(userId, 'zh', userGistId, githubPat, props);
-sendPlatformText(ctx, '🌐 語言已成功切換為繁體中文！🐼✨', props);
+sendPlatformTextWithActions(ctx, '🌐 語言已成功切換為繁體中文！🐼✨', props);
 return true;
 }
 if (text === 'English' || lower === 'english') {
 if (typeof setUserLanguage === 'function') setUserLanguage(userId, 'en', userGistId, githubPat, props);
-sendPlatformText(ctx, '🌐 Language switched to English! 🐼✨', props);
+sendPlatformTextWithActions(ctx, '🌐 Language switched to English! 🐼✨', props);
 return true;
 }
 
@@ -705,7 +920,7 @@ todayLogs.forEach(function (l) { totCal += Number(l.calories) || 0; totPro += Nu
 if (typeof recordSystemLog === 'function') {
 recordSystemLog('查詢總結', userId, text, '累計: ' + totCal + '卡 / ' + totPro + 'g蛋 / ' + totWat + 'ml水', '回傳今日總結 (共 ' + todayLogs.length + ' 餐 · 累計 ' + totCal + ' kcal · ' + totPro + 'g 蛋 · ' + totWat + 'ml 水)', ctx.platform);
 }
-sendPlatformText(ctx, platformFormatDailySummary_(userId, todayLogs, goals, isEn), props);
+sendPlatformDailySummary_(ctx, todayLogs, goals, isEn, props);
 return true;
 }
 
@@ -716,7 +931,7 @@ const todayLogs = getTodayLogs(userId, getTodayDateString(), props, userGistId);
 const goals = getUserGoals(userId, props, userGistId);
 const persona = (typeof getUserPersona === 'function')? getUserPersona(userId, props, userGistId, githubPat): 'tsundere';
 const rec = getMealRecommendationWithAI(userId, todayLogs, goals, text, persona, userLang, props, geminiApiKey, userGistId, githubPat);
-sendPlatformText(ctx, platformFormatRecommendation_(rec, isEn), props);
+sendPlatformTextWithActions(ctx, platformFormatRecommendation_(rec, isEn), props);
 return true;
 }
 
@@ -744,7 +959,7 @@ todayLogs.forEach(function (l) { totWat += Number(l.water) || 0;});
 if (typeof recordSystemLog === 'function') {
 recordSystemLog('快速喝水', userId, '喝水 ' + amount + 'ml', '+' + amount + 'ml', '回傳補水文字：已記錄補水 +' + amount + 'ml (今日累計 ' + totWat + 'ml)', ctx.platform);
 }
-sendPlatformText(ctx, isEn
+sendPlatformTextWithActions(ctx, isEn
 ? '💧 Logged +' + amount + 'ml of water! Today\'s total: ' + totWat + 'ml. Keep going! 🐼'
 : '💧 已記錄補水 +' + amount + 'ml！今日累計喝水 ' + totWat + 'ml，繼續加油！🐼', props);
 return true;
@@ -760,7 +975,7 @@ saveWeightLog(userId, weight, getTodayDateString(), userGistId, githubPat, props
 if (typeof recordSystemLog === 'function') {
 recordSystemLog('體重紀錄', userId, '體重 ' + weight + 'kg', weight + 'kg', '已記錄體重', ctx.platform);
 }
-sendPlatformText(ctx, isEn
+sendPlatformTextWithActions(ctx, isEn
 ? '⚖️ Weight logged: ' + weight + ' kg. Keep it up! 🐼'
 : '⚖️ 已記錄體重：' + weight + ' 公斤，繼續加油！🐼', props);
 return true;
@@ -770,14 +985,14 @@ if (text === '體重' || lower === 'weight') {
 const history = (typeof getUserWeightHistory === 'function')
 ? getUserWeightHistory(userId, 7, props, userGistId): [];
 if (!history || history.length === 0) {
-sendPlatformText(ctx, isEn
+sendPlatformTextWithActions(ctx, isEn
 ? '⚖️ No weight records yet. Send e.g. "體重 65" to log your weight.'
 : '⚖️ 還沒有體重紀錄，輸入「體重 65」就可以記錄囉！', props);
 } else {
 const lines = history.slice(0, 7).map(function (w) {
 return '· ' + (w.date || '') + '：' + w.weight + ' 公斤';
 });
-sendPlatformText(ctx, (isEn? '⚖️ Recent weight records:\n': '⚖️ 最近體重紀錄：\n') + lines.join('\n'), props);
+sendPlatformTextWithActions(ctx, (isEn? '⚖️ Recent weight records:\n': '⚖️ 最近體重紀錄：\n') + lines.join('\n'), props);
 }
 return true;
 }
@@ -855,7 +1070,7 @@ const todayLogs = getTodayLogs(userId, dateStr, props, userGistId);
 if (typeof recordSystemLog === 'function') {
 recordSystemLog('照片辨識', userId, '傳送照片', '[' + (analysis.model_used || 'Gemini') + '] ' + analysis.dish_name + ' (' + analysis.calories + '卡 / ' + analysis.protein + 'g蛋)', '回傳文字確認卡片：' + analysis.calories + ' kcal', platformLabel);
 }
-sendPlatformText(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
+sendPlatformTextWithActions(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
 } catch (imgErr) {
 console.error('🚨 [' + platformLabel + '] 照片辨識失敗:', imgErr);
 sendPlatformText(ctx, isEn
@@ -918,7 +1133,7 @@ if (isEn && /[\u4e00-\u9fa5]/.test(finalReply)) finalReply = defaultReply;
 if (typeof recordSystemLog === 'function') {
 recordSystemLog('日常對話', userId, userText, '非食物訊息', '回傳文字：' + finalReply.slice(0, 120), platformLabel);
 }
-sendPlatformText(ctx, finalReply, props);
+sendPlatformTextWithActions(ctx, finalReply, props);
 return;
 }
 
@@ -941,7 +1156,7 @@ const todayLogs = getTodayLogs(userId, targetMealDate, props, userGistId);
 if (typeof recordSystemLog === 'function') {
 recordSystemLog('文字辨識', userId, userText, '[' + (analysis.model_used || 'Gemini') + '] ' + analysis.dish_name + ' (' + analysis.calories + '卡 / ' + analysis.protein + 'g蛋)', '回傳文字確認：' + analysis.calories + ' kcal', platformLabel);
 }
-sendPlatformText(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
+sendPlatformTextWithActions(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
 } catch (err) {
 console.error('🚨 [' + platformLabel + '] 文字處理失敗:', err);
 sendPlatformText(ctx, isEn
