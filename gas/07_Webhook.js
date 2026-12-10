@@ -708,6 +708,13 @@ function doGet(e) {
     const incomingCaller = e?.parameter?.caller || e?.parameter?.userName || '';
 
     const props = PropertiesService.getScriptProperties();
+    // 💬 Messenger / WhatsApp Webhook 驗證 (09_PlatformMessaging.js)
+    // Meta 會先用 ?hub.mode=subscribe&hub.verify_token=...&hub.challenge=... 來驗證，
+    // 驗證請求要在所有其他 action 處理之前回傳 challenge 純文字。
+    if (typeof handlePlatformWebhookVerification === 'function') {
+      const platformVerification = handlePlatformWebhookVerification(e, props);
+      if (platformVerification) return platformVerification;
+    }
     // 🛡️ 自動清理殘留之泛用訪客共用屬性（杜絕跨用戶資料串聯）
     if (typeof purgeSharedGenericData === 'function') {
       purgeSharedGenericData(props);
@@ -2364,6 +2371,19 @@ function doPost(e) {
         return ContentService.createTextOutput(JSON.stringify({ status: 'ok', data: recData }))
           .setMimeType(ContentService.MimeType.JSON);
       }
+    }
+
+    // 💬 Messenger / WhatsApp Webhook 事件路由 (09_PlatformMessaging.js)
+    // 必須放在 LINE 區段之前：Meta 的 payload 沒有 LINE 的 events / secret，
+    // 在此直接交給 handlePlatformEvents 處理並回 {status:'ok'}，不走 LINE 流程。
+    if (data && (data.object === 'page' || data.object === 'whatsapp_business_account')) {
+      if (typeof handlePlatformEvents === 'function') {
+        handlePlatformEvents(data, props, GEMINI_API_KEY, GITHUB_PAT);
+      } else {
+        console.warn('⚠️ [平台路由] 09_PlatformMessaging.js 尚未部署，無法處理 Messenger / WhatsApp 事件');
+      }
+      return ContentService.createTextOutput(JSON.stringify({ status: 'ok' }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
 
     // 🛡️ LINE Webhook 事件安全驗證
