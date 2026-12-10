@@ -1074,9 +1074,9 @@ function doGet(e) {
       const incomingPro = Number(e?.parameter?.pro);
       const incomingWat = Number(e?.parameter?.wat);
       if (!isGenericUserId(userId)) {
-        if (incomingCal) props.setProperty(`CALORIE_GOAL_${userId}`, String(incomingCal));
-        if (incomingPro) props.setProperty(`PROTEIN_GOAL_${userId}`, String(incomingPro));
-        if (incomingWat) props.setProperty(`WATER_GOAL_${userId}`, String(incomingWat));
+        if (incomingCal) userCachePut_(`CALORIE_GOAL_${userId}`, String(incomingCal));
+        if (incomingPro) userCachePut_(`PROTEIN_GOAL_${userId}`, String(incomingPro));
+        if (incomingWat) userCachePut_(`WATER_GOAL_${userId}`, String(incomingWat));
       }
 
       const todayStr = getTodayDateString();
@@ -1230,18 +1230,18 @@ function doGet(e) {
       let fastingLogStr = '';
       let isFastingEnabled = false;
       if (!isGenericUserId(userId)) {
-        if (calories) props.setProperty(`CALORIE_GOAL_${userId}`, String(calories));
-        if (protein) props.setProperty(`PROTEIN_GOAL_${userId}`, String(protein));
-        if (water) props.setProperty(`WATER_GOAL_${userId}`, String(water));
-        if (carbs) props.setProperty(`CARBS_GOAL_${userId}`, String(carbs));
-        if (fat) props.setProperty(`FAT_GOAL_${userId}`, String(fat));
-        if (showCarbsFatRaw !== undefined) props.setProperty(`SHOW_CARBS_FAT_${userId}`, String(showCarbsFat));
+        if (calories) userCachePut_(`CALORIE_GOAL_${userId}`, String(calories));
+        if (protein) userCachePut_(`PROTEIN_GOAL_${userId}`, String(protein));
+        if (water) userCachePut_(`WATER_GOAL_${userId}`, String(water));
+        if (carbs) userCachePut_(`CARBS_GOAL_${userId}`, String(carbs));
+        if (fat) userCachePut_(`FAT_GOAL_${userId}`, String(fat));
+        if (showCarbsFatRaw !== undefined) userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(showCarbsFat));
 
         if (fastingEnabledRaw !== undefined) {
           isFastingEnabled = fastingEnabledRaw === 'true';
-          props.setProperty(`FASTING_ENABLED_${userId}`, String(isFastingEnabled));
-          if (fastingStart) props.setProperty(`FASTING_START_${userId}`, String(fastingStart));
-          if (fastingEnd) props.setProperty(`FASTING_END_${userId}`, String(fastingEnd));
+          userCachePut_(`FASTING_ENABLED_${userId}`, String(isFastingEnabled));
+          if (fastingStart) userCachePut_(`FASTING_START_${userId}`, String(fastingStart));
+          if (fastingEnd) userCachePut_(`FASTING_END_${userId}`, String(fastingEnd));
         }
       }
       if (fastingEnabledRaw !== undefined) {
@@ -3587,7 +3587,7 @@ function doPost(e) {
             const amount = (waterMatch && waterMatch[1]) ? Number(waterMatch[1]) : 500;
 
             const lastWaterKey = `LAST_WATER_${userId}`;
-            const lastWaterTime = Number(props.getProperty(lastWaterKey) || 0);
+            const lastWaterTime = Number(userCacheGet_(lastWaterKey) || 0);
             const nowMs = Date.now();
             if (nowMs - lastWaterTime < 15000) {
               const dupText = isEn
@@ -3596,7 +3596,7 @@ function doPost(e) {
               replyTextMessage(replyToken, dupText, CHANNEL_ACCESS_TOKEN, userId, props);
               continue;
             }
-            props.setProperty(lastWaterKey, String(nowMs));
+            userCachePut_(lastWaterKey, String(nowMs));
 
             const eventTimestamp = Number(event.timestamp) || Date.now();
             const meal = {
@@ -3697,12 +3697,12 @@ function doPost(e) {
                         const cal = backupData.settings.find(s => s.key === 'calorie_goal' || s.key === 'user_calories')?.value;
                         const pro = backupData.settings.find(s => s.key === 'protein_goal' || s.key === 'user_protein')?.value;
                         const wat = backupData.settings.find(s => s.key === 'water_goal' || s.key === 'user_water')?.value;
-                        if (cal) props.setProperty(`CALORIE_GOAL_${userId}`, String(cal));
-                        if (pro) props.setProperty(`PROTEIN_GOAL_${userId}`, String(pro));
-                        if (wat) props.setProperty(`WATER_GOAL_${userId}`, String(wat));
+                        if (cal) userCachePut_(`CALORIE_GOAL_${userId}`, String(cal));
+                        if (pro) userCachePut_(`PROTEIN_GOAL_${userId}`, String(pro));
+                        if (wat) userCachePut_(`WATER_GOAL_${userId}`, String(wat));
                       }
                       if (backupData.favorites && Array.isArray(backupData.favorites) && backupData.favorites.length > 0) {
-                        props.setProperty(`FAVORITES_${userId}`, JSON.stringify(backupData.favorites));
+                        userCachePutJson_(`FAVORITES_${userId}`, backupData.favorites);
                         favCount = backupData.favorites.length;
                       }
                       // 👤 同步使用者名稱統一為 LINE 名稱 (若有)
@@ -4676,13 +4676,13 @@ function sendErrorAlertToWeb3Forms(info) {
 
     const errSignature = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, `${userId}_${errMessage}`));
     const lastAlertKey = `LAST_ALERT_${errSignature.slice(0, 20)}`;
-    const lastAlertTime = Number(props.getProperty(lastAlertKey) || 0);
+    const lastAlertTime = Number(userCacheGet_(lastAlertKey) || 0);
     const nowMs = Date.now();
     if (nowMs - lastAlertTime < 60000) {
       console.log(`⏳ 60秒內已通報過相同異常，略過發送: ${errMessage}`);
       return;
     }
-    props.setProperty(lastAlertKey, String(nowMs));
+    userCachePut_(lastAlertKey, String(nowMs));
 
     let userName = '未知用戶';
     if (userId && userId !== 'system' && userId !== 'default_user' && userId !== 'web_user') {
@@ -4786,13 +4786,13 @@ function sendMaintainerLoginNotification(info) {
 
     // 避免短時間內重複觸發 (30 秒防抖)
     const alertKey = `LAST_LOGIN_ALERT_${userName}_${ip}`;
-    const lastAlertTime = Number(props.getProperty(alertKey) || 0);
+    const lastAlertTime = Number(userCacheGet_(alertKey) || 0);
     const nowMs = Date.now();
     if (nowMs - lastAlertTime < 30000) {
       console.log(`⏳ 30秒內已發送過登入通知，略過重複發送: ${userName} (${ip})`);
       return;
     }
-    props.setProperty(alertKey, String(nowMs));
+    userCachePut_(alertKey, String(nowMs));
 
     const envParts = [];
     if (os) envParts.push(os);

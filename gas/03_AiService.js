@@ -1047,9 +1047,9 @@ Do NOT wrap in markdown backticks.`
       parsed.panda_advice = `Based on your goal, we've planned a daily intake of ${calories} kcal and ${protein}g protein. Drink ${water}ml water daily to fuel your transformation! 🐼💪`;
     }
 
-    props.setProperty(`CALORIE_GOAL_${userId}`, String(calories));
-    props.setProperty(`PROTEIN_GOAL_${userId}`, String(protein));
-    props.setProperty(`WATER_GOAL_${userId}`, String(water));
+    userCachePut_(`CALORIE_GOAL_${userId}`, String(calories));
+    userCachePut_(`PROTEIN_GOAL_${userId}`, String(protein));
+    userCachePut_(`WATER_GOAL_${userId}`, String(water));
 
     if (pat && userGistId) {
       try {

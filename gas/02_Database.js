@@ -4,6 +4,61 @@
  * ========================================================
  */
 
+
+// ========================================================
+// 🗂️ 使用者快取層 (User Cache Layer) — 2026-12-10 遷移
+// ========================================================
+// 使用者設定 / 收藏 / 體重 / 排便紀錄不再寫入 Script Properties，
+// 改用 CacheService (6 小時 TTL) 當快取，GitHub Gist 仍是唯一真相來源。
+// 讀取順序：Cache → 舊版 Properties (一次性讀取並回填 Cache) → Gist。
+// 遷移後 Script Properties 只保留：設定/金鑰、USER_GIST_ (Gist 指標，
+// verifyGistOwnership 所有權校驗會掃描它)、DIET_LOGS_ 當日快取
+// (已有 48 小時自動清理)、USER_NAME_ (LINE 暱稱快取，Code.js 的
+// fixPoisonedUserNames 會掃描它)、系統日誌槽、AI_QUOTA_。
+// 注意：CacheService 單值上限 100KB，本層只放小字串與 ≤30 筆的陣列。
+var USER_CACHE_TTL_SECONDS = 6 * 3600;
+
+function userCacheGet_(key) {
+  if (!key) return null;
+  try {
+    var cache = CacheService.getScriptCache();
+    var v = cache.get(key);
+    if (v !== null && v !== undefined) return v;
+  } catch (e) {}
+  // 舊版相容：第一次讀不到 Cache 時，讀一次舊 Properties 並回填 Cache
+  try {
+    var legacy = PropertiesService.getScriptProperties().getProperty(key);
+    if (legacy !== null && legacy !== undefined) {
+      try { CacheService.getScriptCache().put(key, legacy, USER_CACHE_TTL_SECONDS); } catch (e2) {}
+      return legacy;
+    }
+  } catch (e3) {}
+  return null;
+}
+
+function userCachePut_(key, value) {
+  if (!key) return;
+  try { CacheService.getScriptCache().put(key, String(value), USER_CACHE_TTL_SECONDS); } catch (e) {}
+}
+
+function userCacheGetJson_(key) {
+  var raw = userCacheGet_(key);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
+function userCachePutJson_(key, value) {
+  if (!key) return;
+  try { CacheService.getScriptCache().put(key, JSON.stringify(value), USER_CACHE_TTL_SECONDS); } catch (e) {}
+}
+
+// 刪除使用者資料時使用：同時清除 Cache 與舊版 Properties 殘留 key
+function userCacheRemove_(key) {
+  if (!key) return;
+  try { CacheService.getScriptCache().remove(key); } catch (e) {}
+  try { PropertiesService.getScriptProperties().deleteProperty(key); } catch (e2) {}
+}
+
 // ========================================================
 // 🌐 使用者語言偏好 (Language)
 // ========================================================
@@ -12,7 +67,7 @@ function getUserLanguage(userId, props, userGistId, pat) {
   if (!props) props = PropertiesService.getScriptProperties();
   if (!userId) return DEFAULT_LANGUAGE;
 
-  let lang = props.getProperty(`LANGUAGE_${userId}`);
+  let lang = userCacheGet_(`LANGUAGE_${userId}`);
   if (!lang) {
     const gistId = userGistId || props.getProperty(`USER_GIST_${userId}`);
     const token = pat || props.getProperty('GITHUB_PAT');
@@ -31,7 +86,7 @@ function getUserLanguage(userId, props, userGistId, pat) {
               const l = backupData.settings.find(s => s.key === 'app_language' || s.key === 'language')?.value;
               if (l) {
                 lang = l;
-                props.setProperty(`LANGUAGE_${userId}`, l);
+                userCachePut_(`LANGUAGE_${userId}`, l);
               }
             }
           }
@@ -49,7 +104,7 @@ function setUserLanguage(userId, lang, userGistId, pat, props) {
   const validLang = (lang === 'en' || lang === 'zh') ? lang : 'zh';
   const isGeneric = !userId || (typeof isGenericUserId === 'function' ? isGenericUserId(userId) : false);
   if (!isGeneric) {
-    props.setProperty(`LANGUAGE_${userId}`, validLang);
+    userCachePut_(`LANGUAGE_${userId}`, validLang);
   }
 
   const gistId = userGistId || (!isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
@@ -104,7 +159,7 @@ function getUserPersona(userId, props, userGistId, pat) {
   if (!props) props = PropertiesService.getScriptProperties();
   if (!userId) return DEFAULT_PERSONA;
 
-  let persona = props.getProperty(`PERSONA_${userId}`);
+  let persona = userCacheGet_(`PERSONA_${userId}`);
   if (!persona) {
     const gistId = userGistId || props.getProperty(`USER_GIST_${userId}`);
     const token = pat || props.getProperty('GITHUB_PAT');
@@ -123,7 +178,7 @@ function getUserPersona(userId, props, userGistId, pat) {
               const p = backupData.settings.find(s => s.key === 'panda_active_persona')?.value;
               if (p) {
                 persona = p;
-                props.setProperty(`PERSONA_${userId}`, p);
+                userCachePut_(`PERSONA_${userId}`, p);
               }
             }
           }
@@ -141,7 +196,7 @@ function setUserPersona(userId, persona, userGistId, pat, props) {
   const validPersona = (persona === 'gentle' || persona === 'hardcore' || persona === 'tsundere') ? persona : DEFAULT_PERSONA;
   const isGeneric = !userId || (typeof isGenericUserId === 'function' ? isGenericUserId(userId) : false);
   if (!isGeneric) {
-    props.setProperty(`PERSONA_${userId}`, validPersona);
+    userCachePut_(`PERSONA_${userId}`, validPersona);
   }
 
   const gistId = userGistId || (!isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
@@ -189,18 +244,18 @@ function setUserPersona(userId, persona, userGistId, pat, props) {
 function getUserGoals(userId, props, userGistId) {
   if (!props) props = PropertiesService.getScriptProperties();
   const isGeneric = isGenericUserId(userId);
-  let cal = isGeneric ? 0 : (Number(props.getProperty(`CALORIE_GOAL_${userId}`)) || 0);
-  let pro = isGeneric ? 0 : (Number(props.getProperty(`PROTEIN_GOAL_${userId}`)) || 0);
-  let wat = isGeneric ? 0 : (Number(props.getProperty(`WATER_GOAL_${userId}`)) || 0);
-  let carbs = isGeneric ? 0 : (Number(props.getProperty(`CARBS_GOAL_${userId}`)) || 0);
-  let fat = isGeneric ? 0 : (Number(props.getProperty(`FAT_GOAL_${userId}`)) || 0);
-  let showCarbsRaw = isGeneric ? null : props.getProperty(`SHOW_CARBS_FAT_${userId}`);
+  let cal = isGeneric ? 0 : (Number(userCacheGet_(`CALORIE_GOAL_${userId}`)) || 0);
+  let pro = isGeneric ? 0 : (Number(userCacheGet_(`PROTEIN_GOAL_${userId}`)) || 0);
+  let wat = isGeneric ? 0 : (Number(userCacheGet_(`WATER_GOAL_${userId}`)) || 0);
+  let carbs = isGeneric ? 0 : (Number(userCacheGet_(`CARBS_GOAL_${userId}`)) || 0);
+  let fat = isGeneric ? 0 : (Number(userCacheGet_(`FAT_GOAL_${userId}`)) || 0);
+  let showCarbsRaw = isGeneric ? null : userCacheGet_(`SHOW_CARBS_FAT_${userId}`);
   let showCarbs = showCarbsRaw === 'true' ? true : (showCarbsRaw === 'false' ? false : null);
 
-  let fastingEnabledRaw = isGeneric ? null : props.getProperty(`FASTING_ENABLED_${userId}`);
+  let fastingEnabledRaw = isGeneric ? null : userCacheGet_(`FASTING_ENABLED_${userId}`);
   let fastingEnabled = fastingEnabledRaw === 'true' ? true : (fastingEnabledRaw === 'false' ? false : null);
-  let fastingStart = isGeneric ? '' : props.getProperty(`FASTING_START_${userId}`);
-  let fastingEnd = isGeneric ? '' : props.getProperty(`FASTING_END_${userId}`);
+  let fastingStart = isGeneric ? '' : userCacheGet_(`FASTING_START_${userId}`);
+  let fastingEnd = isGeneric ? '' : userCacheGet_(`FASTING_END_${userId}`);
 
   // 若尚未儲存目標，向 Gist 雲端資料庫拉取 (若為泛用訪客，必須具備傳入的個人 userGistId)
   if (!cal || !pro || !wat || !carbs || !fat || showCarbs === null || fastingEnabled === null || !fastingStart || !fastingEnd) {
@@ -228,26 +283,26 @@ function getUserGoals(userId, props, userGistId) {
               const gFastSt = backupData.settings.find(s => s.key === 'fasting_start')?.value;
               const gFastEnd = backupData.settings.find(s => s.key === 'fasting_end')?.value;
 
-              if (gCal && !cal) { cal = Number(gCal); if (!isGeneric) props.setProperty(`CALORIE_GOAL_${userId}`, String(cal)); }
-              if (gPro && !pro) { pro = Number(gPro); if (!isGeneric) props.setProperty(`PROTEIN_GOAL_${userId}`, String(pro)); }
-              if (gWat && !wat) { wat = Number(gWat); if (!isGeneric) props.setProperty(`WATER_GOAL_${userId}`, String(wat)); }
-              if (gCarbs && !carbs) { carbs = Number(gCarbs); if (!isGeneric) props.setProperty(`CARBS_GOAL_${userId}`, String(carbs)); }
-              if (gFat && !fat) { fat = Number(gFat); if (!isGeneric) props.setProperty(`FAT_GOAL_${userId}`, String(fat)); }
+              if (gCal && !cal) { cal = Number(gCal); if (!isGeneric) userCachePut_(`CALORIE_GOAL_${userId}`, String(cal)); }
+              if (gPro && !pro) { pro = Number(gPro); if (!isGeneric) userCachePut_(`PROTEIN_GOAL_${userId}`, String(pro)); }
+              if (gWat && !wat) { wat = Number(gWat); if (!isGeneric) userCachePut_(`WATER_GOAL_${userId}`, String(wat)); }
+              if (gCarbs && !carbs) { carbs = Number(gCarbs); if (!isGeneric) userCachePut_(`CARBS_GOAL_${userId}`, String(carbs)); }
+              if (gFat && !fat) { fat = Number(gFat); if (!isGeneric) userCachePut_(`FAT_GOAL_${userId}`, String(fat)); }
               if (gShowCarbs !== undefined && showCarbs === null) {
                 showCarbs = (gShowCarbs === true || gShowCarbs === 'true');
-                if (!isGeneric) props.setProperty(`SHOW_CARBS_FAT_${userId}`, String(showCarbs));
+                if (!isGeneric) userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(showCarbs));
               }
               if (gFastEn !== undefined && fastingEnabled === null) {
                 fastingEnabled = (gFastEn === true || gFastEn === 'true');
-                if (!isGeneric) props.setProperty(`FASTING_ENABLED_${userId}`, String(fastingEnabled));
+                if (!isGeneric) userCachePut_(`FASTING_ENABLED_${userId}`, String(fastingEnabled));
               }
               if (gFastSt && !fastingStart) {
                 fastingStart = String(gFastSt);
-                if (!isGeneric) props.setProperty(`FASTING_START_${userId}`, fastingStart);
+                if (!isGeneric) userCachePut_(`FASTING_START_${userId}`, fastingStart);
               }
               if (gFastEnd && !fastingEnd) {
                 fastingEnd = String(gFastEnd);
-                if (!isGeneric) props.setProperty(`FASTING_END_${userId}`, fastingEnd);
+                if (!isGeneric) userCachePut_(`FASTING_END_${userId}`, fastingEnd);
               }
             }
           }
@@ -278,7 +333,7 @@ function setUserCarbsFatToggle(userId, enable, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
   const isGeneric = !userId || (typeof isGenericUserId === 'function' ? isGenericUserId(userId) : false);
   if (!isGeneric) {
-    props.setProperty(`SHOW_CARBS_FAT_${userId}`, String(!!enable));
+    userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(!!enable));
   }
   console.log(`🍞 [碳水追蹤] 已將用戶 ${userId} 的碳水與脂肪追蹤設為 ${enable ? '開啟' : '關閉'}`);
   const gistId = userGistId || (!isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
@@ -1251,10 +1306,8 @@ function saveWeightLog(userId, weightVal, dateStr, userGistId, pat, props) {
   const key = isGeneric ? (userGistId ? `WEIGHT_LOGS_GIST_${userGistId}` : null) : `WEIGHT_LOGS_${userId}`;
   let logs = [];
   if (key) {
-    try {
-      const raw = props.getProperty(key);
-      if (raw) logs = JSON.parse(raw);
-    } catch (e) { logs = []; }
+    const cachedLogs = userCacheGetJson_(key);
+    if (Array.isArray(cachedLogs)) logs = cachedLogs;
   }
 
   // 取得前一次記錄的體重用以比對
@@ -1271,7 +1324,7 @@ function saveWeightLog(userId, weightVal, dateStr, userGistId, pat, props) {
     logs.unshift(weightItem);
   }
   logs.sort((a, b) => b.timestamp - a.timestamp);
-  if (key) props.setProperty(key, JSON.stringify(logs.slice(0, 30))); // 🛡️ 配額防護：保留最近 30 筆快取 (完整歷程保存在 Gist)
+  if (key) userCachePutJson_(key, logs.slice(0, 30)); // 🛡️ 配額防護：保留最近 30 筆快取 (完整歷程保存在 Gist)
 
   const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
   const token = pat || props.getProperty('GITHUB_PAT');
@@ -1317,10 +1370,8 @@ function savePoopLog(userId, timestampVal, userGistId, pat, props) {
   const key = isGeneric ? (userGistId ? `POOP_LOGS_GIST_${userGistId}` : null) : `POOP_LOGS_${userId}`;
   let logs = [];
   if (key) {
-    try {
-      const raw = props.getProperty(key);
-      if (raw) logs = JSON.parse(raw);
-    } catch (e) { logs = []; }
+    const cachedLogs = userCacheGetJson_(key);
+    if (Array.isArray(cachedLogs)) logs = cachedLogs;
   }
 
   let prevTimestamp = null;
@@ -1330,7 +1381,7 @@ function savePoopLog(userId, timestampVal, userGistId, pat, props) {
 
   logs.unshift(poopItem);
   logs.sort((a, b) => b.timestamp - a.timestamp);
-  if (key) props.setProperty(key, JSON.stringify(logs.slice(0, 30))); // 🛡️ 配額防護：保留最近 30 筆快取
+  if (key) userCachePutJson_(key, logs.slice(0, 30)); // 🛡️ 配額防護：保留最近 30 筆快取
 
   const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
   const token = pat || props.getProperty('GITHUB_PAT');
@@ -1366,10 +1417,8 @@ function getUserWeightHistory(userId, days, props, userGistId) {
   const key = isGeneric ? (userGistId ? `WEIGHT_LOGS_GIST_${userGistId}` : null) : `WEIGHT_LOGS_${userId}`;
   let logs = [];
   if (key) {
-    try {
-      const raw = props.getProperty(key);
-      if (raw) logs = JSON.parse(raw);
-    } catch (e) { logs = []; }
+    const cachedLogs = userCacheGetJson_(key);
+    if (Array.isArray(cachedLogs)) logs = cachedLogs;
   }
 
   const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
@@ -1387,7 +1436,7 @@ function getUserWeightHistory(userId, days, props, userGistId) {
             const data = JSON.parse(content);
             if (Array.isArray(data.weightLogs) && data.weightLogs.length > 0) {
               logs = data.weightLogs;
-              if (key) props.setProperty(key, JSON.stringify(logs.slice(0, 30)));
+              if (key) userCachePutJson_(key, logs.slice(0, 30));
             }
           }
         }
@@ -1412,10 +1461,8 @@ function getUserPoopHistory(userId, days, props, userGistId) {
   const key = isGeneric ? (userGistId ? `POOP_LOGS_GIST_${userGistId}` : null) : `POOP_LOGS_${userId}`;
   let logs = [];
   if (key) {
-    try {
-      const raw = props.getProperty(key);
-      if (raw) logs = JSON.parse(raw);
-    } catch (e) { logs = []; }
+    const cachedLogs = userCacheGetJson_(key);
+    if (Array.isArray(cachedLogs)) logs = cachedLogs;
   }
 
   const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
@@ -1433,7 +1480,7 @@ function getUserPoopHistory(userId, days, props, userGistId) {
             const data = JSON.parse(content);
             if (Array.isArray(data.poopLogs) && data.poopLogs.length > 0) {
               logs = data.poopLogs;
-              if (key) props.setProperty(key, JSON.stringify(logs.slice(0, 30)));
+              if (key) userCachePutJson_(key, logs.slice(0, 30));
             }
           }
         }
@@ -1524,13 +1571,8 @@ function getUserFavorites(userId, props, userGistId) {
   if (isGeneric && !userGistId) return [];
 
   const favKey = isGeneric ? `FAVORITES_GIST_${userGistId}` : `FAVORITES_${userId}`;
-  try {
-    const raw = props.getProperty(favKey);
-    if (raw !== null && raw !== undefined) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch (e) {}
+  const cachedFavs = userCacheGetJson_(favKey);
+  if (Array.isArray(cachedFavs)) return cachedFavs;
 
   const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
   const pat = props.getProperty('GITHUB_PAT');
@@ -1546,7 +1588,7 @@ function getUserFavorites(userId, props, userGistId) {
         if (content) {
           const backupData = JSON.parse(content);
           if (backupData.favorites && Array.isArray(backupData.favorites)) {
-            props.setProperty(favKey, JSON.stringify(backupData.favorites));
+            userCachePutJson_(favKey, backupData.favorites);
             return backupData.favorites;
           }
         }
@@ -1619,7 +1661,7 @@ function saveUserFavorite(userId, favItem, userGistId, pat, props) {
       return true;
     });
 
-    if (favKey) props.setProperty(favKey, JSON.stringify(favorites));
+    if (favKey) userCachePutJson_(favKey, favorites);
 
     const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
     const token = pat || props.getProperty('GITHUB_PAT');
@@ -1660,7 +1702,7 @@ function deleteUserFavorite(userId, favIdentifier, userGistId, pat, props) {
       const fName = String(f.dish_name || '').trim();
       return fId !== cleanId && fId !== decodedId && fName !== cleanId && fName !== decodedId;
     });
-    if (favKey) props.setProperty(favKey, JSON.stringify(favorites));
+    if (favKey) userCachePutJson_(favKey, favorites);
 
     const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
     const token = pat || props.getProperty('GITHUB_PAT');
@@ -1729,7 +1771,7 @@ function reorderUserFavorites(userId, favIdentifier, direction, userGistId, pat,
       }
     }
 
-    if (favKey) props.setProperty(favKey, JSON.stringify(favorites));
+    if (favKey) userCachePutJson_(favKey, favorites);
 
     const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
     const token = pat || props.getProperty('GITHUB_PAT');
@@ -1786,7 +1828,7 @@ function saveAllUserFavoritesOrder(userId, orderedIdentifiers, userGistId, pat, 
       });
     }
 
-    if (favKey) props.setProperty(favKey, JSON.stringify(favorites));
+    if (favKey) userCachePutJson_(favKey, favorites);
 
     const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
     const token = pat || props.getProperty('GITHUB_PAT');
@@ -1839,18 +1881,18 @@ function purgeAllUserData(userId, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
   const todayStr = getTodayDateString();
   props.deleteProperty(`DIET_LOGS_${userId}_${todayStr}`);
-  props.deleteProperty(`FAVORITES_${userId}`);
+  userCacheRemove_(`FAVORITES_${userId}`);
   props.deleteProperty(`USER_GIST_${userId}`);
-  props.deleteProperty(`CALORIE_GOAL_${userId}`);
-  props.deleteProperty(`PROTEIN_GOAL_${userId}`);
-  props.deleteProperty(`WATER_GOAL_${userId}`);
-  props.deleteProperty(`CARBS_GOAL_${userId}`);
-  props.deleteProperty(`FAT_GOAL_${userId}`);
-  props.deleteProperty(`SHOW_CARBS_FAT_${userId}`);
-  props.deleteProperty(`LANGUAGE_${userId}`);
-  props.deleteProperty(`PERSONA_${userId}`);
-  props.deleteProperty(`WEIGHT_LOGS_${userId}`);
-  props.deleteProperty(`POOP_LOGS_${userId}`);
+  userCacheRemove_(`CALORIE_GOAL_${userId}`);
+  userCacheRemove_(`PROTEIN_GOAL_${userId}`);
+  userCacheRemove_(`WATER_GOAL_${userId}`);
+  userCacheRemove_(`CARBS_GOAL_${userId}`);
+  userCacheRemove_(`FAT_GOAL_${userId}`);
+  userCacheRemove_(`SHOW_CARBS_FAT_${userId}`);
+  userCacheRemove_(`LANGUAGE_${userId}`);
+  userCacheRemove_(`PERSONA_${userId}`);
+  userCacheRemove_(`WEIGHT_LOGS_${userId}`);
+  userCacheRemove_(`POOP_LOGS_${userId}`);
 
   const gistId = userGistId || props.getProperty(`USER_GIST_${userId}`);
   const token = pat || props.getProperty('GITHUB_PAT');
@@ -2760,6 +2802,73 @@ function purgeOldAiQuotaProperties(props) {
     });
   } catch (e) {
     console.warn('清理過期 AI_QUOTA 失敗:', e);
+  }
+}
+
+/**
+ * 🧹 一次性清理已遷移的使用者快取 key (2026-12-10 遷移後遺留清理)
+ * ------------------------------------------------------------------
+ * ⚠️ 手動執行一次就好：在 GAS 編輯器裡直接執行本函式，不要在 doGet/doPost
+ * 或任何自動流程裡呼叫它。執行前請確認新版程式 (含 userCache 層) 已部署，
+ * 執行後請到「執行紀錄」看它印出的刪除數量，並確認屬性總數明顯下降。
+ *
+ * 安全規則：
+ * - 只刪已遷移到 CacheService 的 key：LANGUAGE_ / PERSONA_ / CALORIE_GOAL_ /
+ *   PROTEIN_GOAL_ / WATER_GOAL_ / CARBS_GOAL_ / FAT_GOAL_ / SHOW_CARBS_FAT_ /
+ *   FASTING_ENABLED_ / FASTING_START_ / FASTING_END_ / FAVORITES_ /
+ *   WEIGHT_LOGS_ / POOP_LOGS_ (以及 _GIST_ 變體)。
+ * - 每個 key 只有在對應使用者的 Gist 確實存在時才刪 (USER_GIST_ 有登記，
+ *   或 _GIST_<gistId> 的 gistId 出現在某個 USER_GIST_ 的值裡)，
+ *   因為 Gist 是這些資料的唯一真相來源；刪掉 Properties 舊 key 後，
+ *   下次讀取會走 Gist 回填 Cache，不會遺失資料。
+ * - 絕不刪除：USER_GIST_ (Gist 指標，所有權校驗用)、DIET_LOGS_、
+ *   USER_NAME_、任何設定/金鑰、AI_QUOTA_、SYS_LOG_SLOT_、RPM_*。
+ */
+function cleanupMigratedUserProperties(props) {
+  try {
+    const p = props || PropertiesService.getScriptProperties();
+    const allProps = p.getProperties();
+    const keys = Object.keys(allProps);
+
+    // 先收集所有已登記的 Gist ID (USER_GIST_<userId> 的值)
+    const registeredGists = {};
+    keys.forEach(function (k) {
+      if (k.indexOf('USER_GIST_') === 0 && allProps[k]) registeredGists[allProps[k]] = true;
+    });
+
+    const MIGRATED_PREFIXES = [
+      'LANGUAGE_', 'PERSONA_',
+      'CALORIE_GOAL_', 'PROTEIN_GOAL_', 'WATER_GOAL_', 'CARBS_GOAL_', 'FAT_GOAL_',
+      'SHOW_CARBS_FAT_', 'FASTING_ENABLED_', 'FASTING_START_', 'FASTING_END_',
+      'FAVORITES_', 'WEIGHT_LOGS_', 'POOP_LOGS_'
+    ];
+
+    let deleted = 0;
+    let skippedNoGist = 0;
+    keys.forEach(function (k) {
+      const hit = MIGRATED_PREFIXES.some(function (pre) { return k.indexOf(pre) === 0; });
+      if (!hit) return;
+      // _GIST_<gistId> 變體：gistId 是 key 的最後一段
+      const gistMatch = /_GIST_([^_]+)$/.exec(k);
+      let hasGist = false;
+      if (gistMatch) {
+        hasGist = !!registeredGists[gistMatch[1]];
+      } else {
+        // <PREFIX><userId>：userId 是去掉前綴後的整段
+        const pre = MIGRATED_PREFIXES.find(function (pr) { return k.indexOf(pr) === 0; });
+        const uid = k.slice(pre.length);
+        hasGist = !!allProps['USER_GIST_' + uid];
+      }
+      if (!hasGist) { skippedNoGist++; return; }
+      p.deleteProperty(k);
+      deleted++;
+    });
+
+    console.log('🧹 [遷移清理] 已刪除 ' + deleted + ' 個舊版使用者快取 key，跳過 ' + skippedNoGist + ' 個 (無對應 Gist，不敢刪)，目前屬性總數：' + Object.keys(p.getProperties()).length);
+    return { deleted: deleted, skippedNoGist: skippedNoGist, remaining: Object.keys(p.getProperties()).length };
+  } catch (e) {
+    console.warn('清理已遷移使用者屬性失敗:', e);
+    return { deleted: 0, skippedNoGist: 0, remaining: -1, error: String(e) };
   }
 }
 
