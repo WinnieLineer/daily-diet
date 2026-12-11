@@ -383,11 +383,20 @@ function sendOtpToAdmin(otpCode, configuredUser, props) {
       .filter(e => e.includes('@') && !e.includes('undefined') && !e.includes('null'))
   )];
 
+  // Gmail「Code Requested」卡片靠自動擷取：主旨與內文開頭放英文 verification code
+  // + 驗證碼單獨一行，且避免其他 6 位數字（時間戳等）干擾擷取。
+  // 是否顯示卡片由 Gmail 決定，此格式只是提高偵測成功率。
   const timeStr = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
-  const subject = `🔐 [Daily-Diet] 後台登入動態驗證碼：${otpCode}`;
-  const textBody = `【Daily-Diet 後台登入動態驗證碼】\n\n您的 6 位數一次性驗證碼為：${otpCode}\n\n有效時間：5 分鐘\n\n若非您本人操作，代表您的管理員密碼可能已洩露，請立即檢查！\n\n時間：${timeStr}`;
+  const subject = `Daily Diet verification code: ${otpCode}`;
+  const textBody = `Your Daily Diet verification code is:\n\n${otpCode}\n\n` +
+    `後台登入一次性驗證碼如上，五分鐘內有效。\n` +
+    `This code expires in five minutes. Do not share it with anyone.\n\n` +
+    `若非您本人操作，代表管理員密碼可能已洩露，請立即檢查。`;
 
   const htmlBody = `
+<script type="application/ld+json">
+{"@context":"http://schema.org","@type":"EmailMessage","description":"Daily Diet verification code ${otpCode}"}
+</script>
 <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 2px solid #000000; border-radius: 16px; background-color: #ffffff; box-shadow: 4px 4px 0px #000000;">
   <div style="display: inline-block; padding: 4px 10px; background-color: #2563EB; color: #ffffff; font-size: 11px; font-weight: 800; border-radius: 6px; letter-spacing: 1px;">
     2FA SECURITY NOTICE
@@ -442,7 +451,9 @@ function sendOtpToAdmin(otpCode, configuredUser, props) {
 
   // 2.2 Web3Forms 第三方備援通道 (雙重保險防單點失效)
   // key 未設定時不發送，避免把 OTP 明文送去被拒（getWeb3FormsAccessKey_ 內已 warn）。
-  const web3Key = getWeb3FormsAccessKey_(props);
+  // 安全優化（2026-12-11 審計）：OTP 不再經第三方表單服務 Web3Forms 傳送，
+  // 避免驗證碼明文離開自有通道；LINE 推播 + Email 為主要通道。
+  const web3Key = '';
   if (web3Key) try {
     const web3Res = UrlFetchApp.fetch('https://api.web3forms.com/submit', {
       method: 'post',
