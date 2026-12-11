@@ -3764,6 +3764,17 @@ function doPost(e) {
             continue;
           }
 
+          // 🔗 單打「綁定」沒帶碼：回方向步驟說明，不落入 AI 閒聊
+          if (userText === '綁定' || userText === '绑定' || userText.toLowerCase() === 'bind' || userText.toLowerCase() === 'link') {
+            recordSystemLog('帳號綁定', lineUserId, userText, '', '回傳綁定方向說明');
+            replyTextMessage(replyToken,
+              (typeof bindInstructionsText_ === 'function')
+                ? bindInstructionsText_(isEn)
+                : (isEn ? '🔗 Generate a code on your main account (綁定碼), then send 綁定 <code> on the other platform. 🐼' : '🔗 在主帳號傳「綁定碼」拿碼，再到另一個平台傳「綁定 <碼>」。🐼'),
+              CHANNEL_ACCESS_TOKEN, lineUserId, props);
+            continue;
+          }
+
           // 🔗 帳號綁定兌換（通用）：在 Web / 其他平台取得綁定碼後，在 LINE 傳「綁定 <碼>」
           const lineBindMatch = userText.match(/^(?:綁定|绑定|bind|link)\s+([A-Za-z0-9\s-]{4,16})$/i);
           if (lineBindMatch && typeof redeemBindCode_ === 'function') {

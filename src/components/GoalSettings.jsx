@@ -3434,7 +3434,7 @@ const GoalSettings = ({
                     </div>
                     <div className="p-4 bg-yellow-50 border-4 border-black rounded-2xl shadow-neo-sm text-center space-y-2">
                       <h4 className="font-black">🔗 帳號綁定碼</h4>
-                      <p className="text-xs font-bold text-zinc-500">在 LINE / WhatsApp / Messenger / Telegram 傳「綁定 &lt;碼&gt;」，即可共用飲食紀錄、目標與體重。10 分鐘內有效、只能用一次。</p>
+                      <p className="text-xs font-bold text-zinc-500">這組碼是把其他平台綁到「這個 Web 帳號」，之後用這個帳號的紀錄。在 LINE / WhatsApp / Messenger / Telegram 傳「綁定 &lt;碼&gt;」即可。10 分鐘內有效、只能用一次。</p>
                       {bindCode ? (
                         <div className="space-y-2">
                           <p className="text-3xl font-black tracking-[0.3em] select-all">{bindCode}</p>

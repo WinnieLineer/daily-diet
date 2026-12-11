@@ -1348,6 +1348,30 @@ return '';
 }
 }
 
+/**
+* 綁定方向說明（2026-12-11 Winnie 實測混淆方向後補）：
+* 單打「綁定」/ 說明頁共用。重點：碼在有紀錄的主帳號產生，
+* 在另一個平台兌換；兌換的平台之後用主帳號的紀錄。
+*/
+function bindInstructionsText_(isEn) {
+if (isEn) {
+return '🔗 How account binding works\n' +
+'Direction matters: the code is generated on the account that HAS your records (main account), and redeemed on the OTHER platform.\n' +
+'1️⃣ On your main account (e.g. LINE or Web), send 綁定碼 to get an 8-character code.\n' +
+'2️⃣ On the other platform, send 綁定 <code>.\n' +
+'✅ After binding, that platform uses the main account\'s records, goals and weight. Its own old records are kept; unlinking brings them back.\n' +
+'⚠️ Generating a code HERE means linking other platforms to THIS account and using THIS account\'s records.\n' +
+'To link THIS account to your main account instead: get a code from the main account first, then come back and send 綁定 <code>. 🐼';
+}
+return '🔗 帳號綁定怎麼用？\n' +
+'方向很重要：綁定碼在「有你紀錄的主帳號」產生，在「另一個平台」兌換。\n' +
+'1️⃣ 在主帳號（例如 LINE 或 Web）傳「綁定碼」，取得 8 碼綁定碼。\n' +
+'2️⃣ 在另一個平台傳「綁定 <碼>」。\n' +
+'✅ 綁定後，另一個平台會改用主帳號的飲食紀錄、目標與體重；它原本自己的紀錄不會刪除，解除綁定後會回來。\n' +
+'⚠️ 如果你在這裡產生綁定碼，代表把其他平台綁到「這個帳號」，用這個帳號的紀錄。\n' +
+'想把這個帳號綁到主帳號？先去主帳號拿碼，再回來傳「綁定 <碼>」。🐼';
+}
+
 /** 主帳號目前被哪些平台身分綁定（LINE「綁定狀態」用，偶爾全掃描可接受）。 */
 function listLinkedPlatformIds_(mainUserId, props) {
 var out = [];
@@ -1904,6 +1928,7 @@ return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
 '· 常用 favorites · 加常用 拿鐵 150卡 add favorite\n' +
 '· 目標 goals · 設定目標 set goals · 進食窗口 fasting · 性格 persona\n' +
 '· 綁定 <code> link account · 綁定碼 get code · 我的id my ID\n' +
+'🔗 Binding direction: generate the code on the account WITH your records (main), redeem 綁定 <code> on the other platform; that platform then uses the main account\'s records. Send 綁定 alone for steps.\n' +
 '· 中文 / English switch language · 回報 <issue> feedback\n' +
 '中文說明：傳「中文」切換後再傳「說明」。';
 }
@@ -1916,6 +1941,7 @@ return '🐼 Daily-Diet 熊貓教練 — 全部功能（' + platformName + '）\
 '· 常用 · 加常用 拿鐵 150卡 8蛋\n' +
 '· 目標 · 設定目標 · 進食窗口 · 性格\n' +
 '· 綁定 <碼> · 綁定碼 · 綁定狀態 · 我的id\n' +
+'🔗 綁定方向：在有紀錄的主帳號產生綁定碼，在另一個平台傳「綁定 <碼>」兌換，之後該平台用主帳號的紀錄。單打「綁定」看步驟。\n' +
 '· 中文 / English 切換語言 · 回報 <問題> 意見回報\n' +
 'English guide: send "English", then "help".';
 }
@@ -2239,6 +2265,18 @@ return cmdDone_();
 }
 
 // 🔗 帳號綁定：綁定 <碼> / 解除綁定 / 綁定碼 / 綁定狀態
+// 單打「綁定」沒帶碼：回方向步驟說明，不落入 AI 閒聊（Winnie 實測混淆）。
+if (text === '綁定' || text === '绑定' || lower === 'bind' || lower === 'link') {
+trackSend_(sendPlatformNoticeCard_(ctx,
+isEn ? '🔗 How to bind' : '🔗 綁定說明',
+isEn ? 'Code on main, redeem elsewhere' : '主帳號拿碼，別處兌換',
+isEn ? 'Generate the code on the account with your records; redeem it on the other platform.'
+: '在有紀錄的主帳號產生綁定碼，在另一個平台傳「綁定 <碼>」。',
+[],
+bindInstructionsText_(isEn),
+isEn, props));
+return cmdDone_();
+}
 const bindMatch = text.match(/^(?:綁定|绑定|bind|link)\s+([A-Za-z0-9\s-]{4,16})$/i);
 if (bindMatch) {
 const result = redeemBindCode_(ctx.userId, bindMatch[1], props);
@@ -2294,10 +2332,12 @@ if (gen.code) {
 trackSend_(sendPlatformNoticeCard_(ctx,
 isEn ? '🔗 Binding code' : '🔗 綁定碼',
 gen.code,
-isEn ? 'Valid 10 minutes, one-time. Copy the next message and paste it on the other platform.' : '10 分鐘內有效、只能用一次。複製下一則訊息，貼到另一個平台送出即可。',
+isEn ? 'This code links OTHER platforms to THIS account (using this account\'s records). Valid 10 minutes, one-time. Copy the next message and paste it on the other platform.'
+: '這組碼是把其他平台綁到「這個帳號」，之後用這個帳號的紀錄。10 分鐘內有效、只能用一次。複製下一則訊息，貼到另一個平台送出即可。',
 [],
 (isEn ? '🔗 Your binding code: ' : '🔗 你的綁定碼：') + gen.code +
-(isEn ? '\nValid 10 minutes, one-time use. Copy the next message and paste it on the other platform.' : '\n10 分鐘內有效、只能用一次。複製下一則訊息，貼到另一個平台送出即可。'),
+(isEn ? '\nThis code links OTHER platforms to THIS account (using this account\'s records). Valid 10 minutes, one-time use. Copy the next message and paste it on the other platform.'
+: '\n這組碼是把其他平台綁到「這個帳號」，之後用這個帳號的紀錄。10 分鐘內有效、只能用一次。複製下一則訊息，貼到另一個平台送出即可。'),
 isEn, props));
 // 好複製的一則：本文只有完整指令。Telegram 用 copy_text 按鈕一鍵複製，
 // WhatsApp / Messenger 長按即可複製整則。碼不寫入日誌。

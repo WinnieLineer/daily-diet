@@ -6791,8 +6791,8 @@ function generateBindCodeFlex(bindCode, isEn) {
           {
             type: 'text',
             text: isEn
-              ? 'Tap copy, then paste it in WhatsApp / Messenger / Telegram to link that account to this main account (shared records, goals and weight). 🐼'
-              : '點下方按鈕複製，貼到 WhatsApp / Messenger / Telegram 送出，即可把那個帳號綁定到這個主帳號，共用飲食紀錄、目標與體重。🐼',
+              ? 'This code links OTHER platforms to THIS LINE account (using this account\'s records). Tap copy, then paste it in WhatsApp / Messenger / Telegram. 🐼'
+              : '這組碼是把其他平台綁到「這個 LINE 帳號」，之後用這個帳號的紀錄。點下方按鈕複製，貼到 WhatsApp / Messenger / Telegram 送出即可。🐼',
             size: 'xs',
             color: '#52525B',
             wrap: true
