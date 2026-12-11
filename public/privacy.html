@@ -173,8 +173,8 @@
             <!-- 繁體中文版本 (Traditional Chinese) -->
             <div id="content-zh" class="lang-content">
                 <h1>用戶隱私保護與數據安全政策</h1>
-                <p>最後修訂生效日期：2026年10月11日（針對資安透明度與數據防護架構全面修訂）</p>
-                <p>歡迎使用 <strong>Daily Diet 飲食控制助手（包含 Web App 與 LINE 官方帳號機器人）</strong>。我們深知飲食紀錄、體態數據與生活作息屬於高度私密的個人健康資訊。本應用程式堅持以<strong>「資料自主（Data Ownership）」、「最小化收集」與「透明公開」</strong>為最高原則，本政策向您詳盡說明數據的儲存位置、傳輸機制、外部 AI 處理邊界與您的自主控制權。</p>
+                <p>最後修訂生效日期：2026年12月11日（新增 WhatsApp 與 Messenger 平台連動說明）</p>
+                <p>歡迎使用 <strong>Daily Diet 飲食控制助手（包含 Web App、LINE 官方帳號機器人、WhatsApp 與 Messenger）</strong>。我們深知飲食紀錄、體態數據與生活作息屬於高度私密的個人健康資訊。本應用程式堅持以<strong>「資料自主（Data Ownership）」、「最小化收集」與「透明公開」</strong>為最高原則，本政策向您詳盡說明數據的儲存位置、傳輸機制、外部 AI 處理邊界與您的自主控制權。</p>
 
                 <div class="alert-box">
                     <div class="alert-title">🩺 重要健康與非醫療用途免責聲明</div>
@@ -189,6 +189,32 @@
                 <ul>
                     <li><strong>本地優先儲存（IndexedDB）：</strong> 您的餐點日誌、自訂目標、歷史體重與常用餐點皆<strong>優先且完整儲存於您本地裝置之瀏覽器資料庫中</strong>。在未開啟雲端同步時，應用程式具備 100% 離線運作能力，資料完全不離開您的手機或電腦。</li>
                     <li><strong>LINE 平台連動（LIFF / Bot）：</strong> 當您透過 LINE 發送飲食訊息或照片時，系統僅接收 LINE 平台分配之用戶虛擬識別碼（LINE User ID），以利為您綁定個人專屬雲端空間。<strong>我們絕不主動收集您的真實姓名、電話號碼、通訊錄、定位軌跡或信用卡號碼。</strong></li>
+                </ul>
+
+                <h2>1b. WhatsApp / Messenger 平台連動</h2>
+                <p>當您透過 WhatsApp 或 Facebook Messenger 使用 Daily Diet 飲食紀錄功能時，除本政策第 1–6 條外，另適用以下說明：</p>
+                <ul>
+                    <li><strong>我們收集的資料</strong>
+                        <ul>
+                            <li><strong>WhatsApp：</strong> 您的手機號碼（國際格式，不含 <code>+</code>）作為您的帳號識別碼，以及您的 WhatsApp 個人檔案名稱。我們不會收集您的通訊錄或您手機上的其他資料。</li>
+                            <li><strong>Messenger：</strong> Facebook 提供的粉絲專頁範圍用戶識別碼（PSID），以及您的公開個人檔案名稱。我們不會收集您的 Facebook 好友名單或貼文。</li>
+                            <li><strong>對話內容：</strong> 您傳送的文字、食物照片、語音訊息，以及您使用的指令（例如「今日」、「喝水 500」、「體重 65」），僅用於提供飲食紀錄、營養估算與每日摘要服務。</li>
+                        </ul>
+                    </li>
+                    <li><strong>資料如何處理與儲存</strong>
+                        <ul>
+                            <li>您的飲食、體重與喝水紀錄以您的平台識別碼區分儲存，與 LINE 用戶的紀錄完全分開；儲存方式與第 2 條相同（專屬 Secret GitHub Gist，可選用端對端 AES-256-GCM 加密金庫）。</li>
+                            <li>食物照片會傳送至第三方 AI 模型（Google Gemini）進行影像辨識與營養估算（見第 3 條）；上傳前會先在瀏覽器端剝除照片 EXIF 資訊。</li>
+                            <li>訊息透過 Meta（WhatsApp / Messenger）平台傳輸，Meta 會依其自身隱私政策處理訊息內容。伺服器運作日誌會將您的識別碼脫敏遮蔽（僅顯示末尾 6 碼），且僅保留最近 60 筆事件（見第 5 條）。</li>
+                        </ul>
+                    </li>
+                    <li><strong>訊息發送規則：</strong> 本服務僅在您主動傳訊後的 24 小時客服對話期間內回覆（例如回覆您的飲食紀錄、每日摘要或功能選單）。我們不會發送廣告、行銷或未經請求的推播訊息。若您超過 24 小時未傳訊息，我們不會主動聯繫您。</li>
+                    <li><strong>您的權利：停止使用與刪除資料</strong>
+                        <ul>
+                            <li>您可隨時封鎖本服務的 WhatsApp 號碼或 Messenger 粉絲專頁，停止接收訊息。</li>
+                            <li>如需刪除您的 WhatsApp / Messenger 飲食紀錄，請透過 Web App「設定 ➔ 意見回饋」聯繫我們，我們會刪除您該平台帳號對應的雲端紀錄；或直接在 Web App「設定 ➔ 資料與備份」中使用「匯出備份」、「抹除本機所有資料」、「物理銷毀 GitHub 雲端 Gist」等功能（見第 6 條）。</li>
+                        </ul>
+                    </li>
                 </ul>
 
                 <h2>2. 雲端同步架構（GitHub Gist 邊界與 Zero-Knowledge 端對端加密金庫）</h2>
@@ -239,8 +265,8 @@
             <!-- 英文版本 (English) -->
             <div id="content-en" class="lang-content" style="display: none;">
                 <h1>User Privacy Protection & Data Security Policy</h1>
-                <p>Last Revised & Effective: October 11, 2026 (Comprehensive Revision for Security Transparency & Data Protection Architecture)</p>
-                <p>Welcome to <strong>Daily Diet Nutrition Coach (including the Web App and LINE Official Account Bot)</strong>. We recognize that meal logs, body weight, body metrics, and lifestyle routines represent highly sensitive personal health data. This application strictly adheres to the core tenets of <strong>"Data Ownership," "Minimal Collection," and "Open Transparency."</strong> This policy explains in detail where your data is stored, how it is encrypted and transmitted, the boundaries of third-party AI processing, and your complete autonomous rights over your information.</p>
+                <p>Last Revised & Effective: December 11, 2026 (Added WhatsApp & Messenger integration)</p>
+                <p>Welcome to <strong>Daily Diet Nutrition Coach (including the Web App, LINE Official Account Bot, WhatsApp, and Messenger)</strong>. We recognize that meal logs, body weight, body metrics, and lifestyle routines represent highly sensitive personal health data. This application strictly adheres to the core tenets of <strong>"Data Ownership," "Minimal Collection," and "Open Transparency."</strong> This policy explains in detail where your data is stored, how it is encrypted and transmitted, the boundaries of third-party AI processing, and your complete autonomous rights over your information.</p>
 
                 <div class="alert-box">
                     <div class="alert-title">🩺 Important Health & Non-Medical Use Disclaimer</div>
@@ -255,6 +281,32 @@
                 <ul>
                     <li><strong>Local-First Storage (IndexedDB):</strong> Your meal records, custom goals, weight logs, and favorite food items are <strong>stored primarily and completely inside your local browser database (IndexedDB)</strong>. When cloud synchronization is disabled, the application runs 100% offline, and your data never leaves your personal phone or computer.</li>
                     <li><strong>LINE Platform Integration (LIFF / Bot):</strong> When you send meal messages or upload food photos via LINE, our server only receives the pseudonymous User ID allocated by the LINE platform to link your dedicated cloud backup. <strong>We never collect your legal name, phone number, address book, GPS tracks, or credit card details.</strong></li>
+                </ul>
+
+                <h2>1b. WhatsApp / Messenger Integration</h2>
+                <p>When you use Daily Diet's diet-tracking features via WhatsApp or Facebook Messenger, the following applies in addition to Sections 1–6 of this policy:</p>
+                <ul>
+                    <li><strong>Data we collect</strong>
+                        <ul>
+                            <li><strong>WhatsApp:</strong> your phone number (international format, without <code>+</code>) as your account identifier, and your WhatsApp profile name. We do not collect your address book or any other data from your phone.</li>
+                            <li><strong>Messenger:</strong> the Page-scoped user ID (PSID) provided by Facebook, and your public profile name. We do not collect your Facebook friends list or posts.</li>
+                            <li><strong>Message content:</strong> text, food photos, and voice messages you send, and the commands you use (e.g. "今日" for today's summary, "喝水 500" for water intake, "體重 65" for weight), used only to provide diet logging, nutrition estimates, and daily summaries.</li>
+                        </ul>
+                    </li>
+                    <li><strong>How data is processed and stored</strong>
+                        <ul>
+                            <li>Your diet, weight, and hydration records are stored separately by platform ID, fully separate from LINE users' records, using the same mechanism as Section 2 (a dedicated Secret GitHub Gist, with optional end-to-end AES-256-GCM vault encryption).</li>
+                            <li>Food photos are sent to a third-party AI model (Google Gemini) for image recognition and nutrition estimation (see Section 3); EXIF metadata is stripped in your browser before upload.</li>
+                            <li>Messages are transmitted through Meta's WhatsApp / Messenger platforms, and Meta processes message content under its own privacy policy. Server logs mask your identifier (last 6 characters only) and keep only the most recent 60 events (see Section 5).</li>
+                        </ul>
+                    </li>
+                    <li><strong>Messaging rules:</strong> We only reply within the 24-hour customer-service window after you message us (e.g. replying to your meal logs, daily summaries, or feature menus). We do not send advertising, marketing, or unsolicited messages, and we will not contact you first if you have not messaged us for over 24 hours.</li>
+                    <li><strong>Your rights: stop and delete</strong>
+                        <ul>
+                            <li>You may block our WhatsApp number or Messenger Page at any time to stop receiving messages.</li>
+                            <li>To delete your WhatsApp / Messenger diet records, contact us via "Settings ➔ Feedback" in the Web App and we will delete the cloud records linked to that platform account; or use "Export backup", "Wipe all local data", and "Permanently purge GitHub cloud Gist" in "Settings ➔ Data & Backup" (see Section 6).</li>
+                        </ul>
+                    </li>
                 </ul>
 
                 <h2>2. Cloud Sync Architecture (GitHub Gist & Zero-Knowledge E2EE Vault)</h2>
