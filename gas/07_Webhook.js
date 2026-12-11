@@ -540,7 +540,7 @@ function handleMaintainerAuthActions(action, paramData, props) {
       cache.remove(failKey);
 
       // 產生 6 位數密碼級隨機 OTP
-      const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+      const otpCode = String(100000 + (parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) % 900000));
       cache.put('MAINTAINER_LOGIN_OTP', otpCode, 300); // 5 分鐘有效
       cache.put('MAINTAINER_OTP_USER', configuredUser, 300);
       cache.remove(otpFailKey);
@@ -667,7 +667,7 @@ function handleMaintainerAuthActions(action, paramData, props) {
     }
 
     cache.put(cooldownKey, '1', 60); // 60 秒冷卻
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    const otpCode = String(100000 + (parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) % 900000));
     cache.put('MAINTAINER_LOGIN_OTP', otpCode, 300);
     cache.put('MAINTAINER_OTP_USER', configuredUser, 300);
     cache.remove(otpFailKey);
@@ -1011,6 +1011,39 @@ function doGet(e) {
     }
 
     // 1. 查詢/綁定個人 Gist ID
+    // 🔐 管理員免 OTP 登入：兌換 LINE 監控卡的一次性 token（5 分鐘、單次使用）
+    if (action === 'redeemAdminLoginToken') {
+      const cache = CacheService.getScriptCache();
+      const failKey = 'ADMIN_LOGIN_TOKEN_FAIL';
+      if (Number(cache.get(failKey) || 0) >= 10) {
+        return ContentService.createTextOutput(JSON.stringify({ status: 'error', code: 'RATE_LIMIT', message: '嘗試次數過多，請稍後再試' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      const incoming = String(data?.adminToken || e?.parameter?.adminToken || '').trim();
+      const tokenKey = incoming && typeof platformHashKey_ === 'function'
+        ? 'ADMIN_LOGIN_TOKEN_' + platformHashKey_(incoming) : '';
+      const valid = tokenKey && cache.get(tokenKey);
+      if (!valid) {
+        cache.put(failKey, String(Number(cache.get(failKey) || 0) + 1), 600);
+        return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '登入連結已失效，請在 LINE 重新傳「監控」取得新連結' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      cache.remove(tokenKey); // 一次性：兌換成功立即失效
+      cache.remove(failKey);
+      const configuredPass2 = props.getProperty('MAINTAINER_PASS') || props.getProperty('MAINTAINER_PASSWORD');
+      const configuredUser2 = (props.getProperty('MAINTAINER_USER') || 'Winnie').trim();
+      if (!configuredPass2) {
+        return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '維護者密碼尚未設定' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      recordSystemLog('管理員登入', 'admin', 'LINE 監控卡免 OTP 登入', '', '一次性 token 兌換成功');
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'ok', authenticated: true,
+        token: generateSessionToken(configuredUser2, configuredPass2, 0),
+        userName: configuredUser2
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === 'generateBindCode' && userId && !isGenericUserId(userId)) {
       const gen = (typeof generateBindCode_ === 'function') ? generateBindCode_(userId, props) : { error: 'invalid' };
       return ContentService.createTextOutput(JSON.stringify(
@@ -3644,6 +3677,11 @@ function doPost(e) {
 
           // 🛠️ 管理員監控（僅管理員；非管理員走一般流程，不回傳管理資料）
           if ((userText === '監控' || userText.toLowerCase() === '/monitor' || userText.toLowerCase() === 'monitor') &&
+              !(typeof isAdminIdentity_ === 'function' && isAdminIdentity_(lineUserId, userId, props))) {
+            // 非管理員：不回傳統計 / token、不確認功能存在，僅記錄並走一般流程
+            recordSystemLog('管理員監控', lineUserId, userText, '', '非管理員嘗試監控，已拒絕（未回傳任何管理資料）');
+          }
+          if ((userText === '監控' || userText.toLowerCase() === '/monitor' || userText.toLowerCase() === 'monitor') &&
               typeof isAdminIdentity_ === 'function' && isAdminIdentity_(lineUserId, userId, props)) {
             const stats = buildAdminMonitorStats_(props);
             recordSystemLog('管理員監控', lineUserId, userText, '', '回傳監控卡片');
@@ -3658,7 +3696,7 @@ function doPost(e) {
                 }) },
               footer: { type: 'box', layout: 'vertical', contents: [
                 { type: 'button', style: 'primary', color: '#E11D48',
-                  action: { type: 'uri', label: '開啟完整後台', uri: ADMIN_DASHBOARD_URL } }
+                  action: { type: 'uri', label: '開啟完整後台', uri: adminDashboardUrlWithToken_(props) } }
               ]}
             };
             replyFlexMessage(replyToken, monitorFlex, CHANNEL_ACCESS_TOKEN, lineUserId, props);

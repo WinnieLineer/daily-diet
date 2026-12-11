@@ -1439,6 +1439,24 @@ adminMonitorLines_(stats).join('\n') +
 '\n📊 完整後台：' + ADMIN_DASHBOARD_URL;
 }
 
+/**
+* 管理員免 OTP 登入 token：只在管理員監控卡產生，5 分鐘、一次性。
+* CacheService 只存 hash；兌換成功立即失效；永不寫入日誌。
+*/
+function generateAdminLoginToken_(props) {
+try {
+var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+CacheService.getScriptCache().put(
+'ADMIN_LOGIN_TOKEN_' + platformHashKey_(token), '1', 300);
+return token;
+} catch (e) { return ''; }
+}
+
+function adminDashboardUrlWithToken_(props) {
+var token = generateAdminLoginToken_(props);
+return token ? ADMIN_DASHBOARD_URL + '&adminToken=' + token : ADMIN_DASHBOARD_URL;
+}
+
 function adminMonitorCardSpec_(stats) {
 return platformGenericCardSpec_(
 '🛠️ 系統監控 · ' + stats.date.slice(5).replace('-', '/'),
@@ -2046,9 +2064,18 @@ console.warn('⚠️ [平台] 寫系統日誌失敗 (回覆已送出，不影響
 
 // 🛠️ 管理員監控（僅管理員身分；非管理員不回傳管理資料，走一般流程）
 if ((text === '監控' || lower === '/monitor' || lower === 'monitor') &&
+!isAdminIdentity_(ctx.userId, userId, props)) {
+// 非管理員：不回傳統計 / token、不確認功能存在，僅記錄並走一般流程
+try {
+if (typeof recordSystemLog === 'function') {
+recordSystemLog('管理員監控', ctx.userId, text, '', '非管理員嘗試監控，已拒絕（未回傳任何管理資料）', ctx.platform);
+}
+} catch (logErr) {}
+}
+if ((text === '監控' || lower === '/monitor' || lower === 'monitor') &&
 isAdminIdentity_(ctx.userId, userId, props)) {
 const stats = buildAdminMonitorStats_(props);
-trackSend_(sendPlatformCardReply_(ctx, adminMonitorCardSpec_(stats), adminMonitorText_(stats), props));
+trackSend_(sendPlatformCardReply_(ctx, adminMonitorCardSpec_(stats), adminMonitorText_(stats).replace(ADMIN_DASHBOARD_URL, adminDashboardUrlWithToken_(props)), props));
 return cmdDone_();
 }
 

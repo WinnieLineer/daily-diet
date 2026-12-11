@@ -960,6 +960,37 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
     fetchDashboardData(false, retentionDays, logLimit, validatedToken);
   };
 
+  // 🔐 LINE 監控卡免 OTP 登入：URL 帶一次性 adminToken（5 分鐘）時自動兌換，
+  // 兌換前先從網址移除 token，避免留在瀏覽紀錄 / 分享連結中。
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const adminToken = params.get('adminToken');
+      if (!adminToken) return;
+      params.delete('adminToken');
+      const clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
+      window.history.replaceState(null, '', clean);
+      (async () => {
+        try {
+          const res = await fetch(GAS_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'redeemAdminLoginToken', adminToken })
+          });
+          const data = await res.json();
+          if (data && data.status === 'ok' && data.authenticated && data.token) {
+            await completeAuthentication(data.token, data.userName || DEFAULT_MAINTAINER_USER);
+          } else {
+            setAuthError(data?.message || '登入連結已失效，請在 LINE 重新傳「監控」取得新連結');
+          }
+        } catch (e) {
+          setAuthError('登入連結兌換失敗，請在 LINE 重新傳「監控」取得新連結');
+        }
+      })();
+    } catch (e) {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Step 1: Handle Initial Credentials Login (密碼校驗並觸發 LINE / Email OTP)
   const handleLogin = async (e) => {
     if (e) e.preventDefault();

@@ -119,7 +119,7 @@ export default function ReplyHelperModal({
         `先跟您坦白之前隱藏的原因：我不希望這個工具給人一種「在急著商業變現」的感覺。Daily Diet 的初衷是打造一個乾淨無廣告、無干擾的健康陪伴工具。\n` +
         `不過，每位用戶每次拍照記餐、呼叫 Gemini AI 進行視覺營養分析，背後確實都有真實的雲端伺服器與 AI 算力 Token 成本。因此您的這份微薄心意，對我來說就是最及時、最珍貴的「AI 算力補給燃料」！\n\n` +
         `🎁 老朋友專屬【創始支持者】禮遇 🎋✨：\n` +
-        `因為有像您這樣一路相伴、真心認同理念的老朋友，只要您透過官方管道完成支持與回報，我會直接將您的信箱（${recipientEmail || '您的信箱'}）登記在系統核心的【創始支持者 (Founder Supporter)】名冊中：\n` +
+        `因為有像您這樣一路相伴、真心認同理念的老朋友，只要您透過官方管道完成支持與回報，我會直接將您的信箱（${escapeHtml(recipientEmail) || '您的信箱'}）登記在系統核心的【創始支持者 (Founder Supporter)】名冊中：\n` +
         `• 🎖️ 永久享有個人專屬「創始支持者金色徽章」\n` +
         `• 🚀 未來任何全新 AI 增強功能推出時，享有第一優先免費內測權與老友專屬禮遇\n` +
         `感謝您在草創期拉我一把，成為 Daily Diet 的堅實後盾！❤️\n\n` +
@@ -150,19 +150,22 @@ export default function ReplyHelperModal({
   };
 
   // 生成 HTML 格式（用於複製到剪貼簿貼進 Gmail）
+  const escapeHtml = (v) => String(v || '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const generateHtmlMarkup = () => {
-    const greeting = `${recipientName || '朋友'} 你好！`;
+    const greeting = `${escapeHtml(recipientName) || '朋友'} 你好！`;
     let quoteHtml = '';
     if (userFeedbackQuote) {
       quoteHtml = `
         <div style="background-color: #F4F4F5; border-left: 4px solid #FDE047; padding: 12px 16px; margin: 16px 0; border-radius: 4px; font-style: italic; color: #18181B; font-size: 14px;">
-          「${userFeedbackQuote.replace(/\n/g, '<br>')}」
+          「${escapeHtml(userFeedbackQuote).replace(/\n/g, '<br>')}」
         </div>
       `;
     }
-    const introHtml = `<p style="font-size: 15px; color: #3F3F46; line-height: 1.7; margin: 0 0 20px 0;">${customBody.replace(/\n/g, '<br>')}</p>`;
+    const introHtml = `<p style="font-size: 15px; color: #3F3F46; line-height: 1.7; margin: 0 0 20px 0;">${escapeHtml(customBody).replace(/\n/g, '<br>')}</p>`;
 
-    let headerTitle = customSubject || '感謝您對 Daily Diet 的關注與支持 ✨';
+    let headerTitle = escapeHtml(customSubject) || '感謝您對 Daily Diet 的關注與支持 ✨';
     let closingWish = '再次由衷感謝您的這份心意與鼓勵！有了您的支持，這隻熊貓教練一定會更有活力地繼續陪伴大家！<br><b>祝您飲食紀錄順心、健康生活每一天！🔥🐼</b>';
     let bodyHtml = '';
 
@@ -183,7 +186,7 @@ export default function ReplyHelperModal({
               </p>
               <div style="background-color: #FFFFFF; border: 1.5px solid #EAB308; border-radius: 10px; padding: 14px; font-size: 14px; color: #000000; line-height: 1.6;">
                 🎁 <b>老朋友專屬【創始支持者】禮遇 🎋✨：</b><br>
-                因為有像您這樣一路相伴、真心認同理念的老朋友，只要您透過官方管道完成支持與回報，我會直接將您的信箱（<b>${recipientEmail || '您的信箱'}</b>）登記在系統核心的【創始支持者 (Founder Supporter)】名冊中：<br>
+                因為有像您這樣一路相伴、真心認同理念的老朋友，只要您透過官方管道完成支持與回報，我會直接將您的信箱（<b>${escapeHtml(recipientEmail) || '您的信箱'}</b>）登記在系統核心的【創始支持者 (Founder Supporter)】名冊中：<br>
                 • 🎖️ <b>永久享有個人專屬「創始支持者金色徽章」</b><br>
                 • 🚀 <b>未來任何全新 AI 增強功能推出時，享有第一優先免費內測權與老友專屬禮遇</b><br>
                 感謝您在草創期拉我一把，成為 Daily Diet 的堅實後盾！❤️
