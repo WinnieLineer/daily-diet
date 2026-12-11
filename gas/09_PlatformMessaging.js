@@ -521,7 +521,8 @@ return [
 { id: '今日', title: '今日', payload: '今日' },
 { id: '建議吃什麼', title: '建議吃什麼', payload: '建議吃什麼' },
 { id: '喝水 500', title: '喝水 500', payload: '喝水 500' },
-{ id: '體重', title: '體重', payload: '體重' }
+{ id: '體重', title: '體重', payload: '體重' },
+{ id: '功能選單', title: '功能選單', payload: '功能選單' }
 ];
 }
 
@@ -597,16 +598,19 @@ type: 'list',
 body: { text: String(bodyText).slice(0, 1024) },
 action: {
 button: String(buttonText || '選單').slice(0, 20),
-sections: [{
-title: '功能選單',
-rows: rows.slice(0, 10).map(function (r) {
-return {
+sections: (function () {
+var groups = [], byTitle = {};
+rows.slice(0, 10).forEach(function (r) {
+var t = String(r.section || '功能選單').slice(0, 24);
+if (!byTitle[t]) { byTitle[t] = { title: t, rows: [] }; groups.push(byTitle[t]); }
+byTitle[t].rows.push({
 id: String(r.id || r.title || '').slice(0, 200),
 title: String(r.title || '').slice(0, 24),
 description: String(r.description || '').slice(0, 72)
-};
-})
-}]
+});
+});
+return groups;
+})()
 }
 }
 },
@@ -1869,27 +1873,29 @@ function platformHelpText_(isEn, platform) {
 const platformName = platform === 'whatsapp' ? 'WhatsApp'
   : platform === 'telegram' ? 'Telegram' : 'Messenger';
 if (isEn) {
-return '🐼 Daily-Diet Panda Coach — commands (' + platformName + ')\n' +
-'· Send a food photo: I will analyze it and log it.\n' +
-'· Type a dish name, e.g. "Chicken bento 600 kcal": I will log it.\n' +
-'· 今日 / Today: show today\'s summary.\n' +
-'· 建議吃什麼 / What to eat: get AI meal recommendations.\n' +
-'· 喝水 500: log 500ml of water.\n' +
-'· 體重 65: log your weight (kg). Type 體重 to see history.\n' +
-'· 中文 / English: switch language.\n' +
-'· 我的id: show your platform user ID.\n' +
-'· 綁定 <code>: link this ' + platformName + ' account to your main account (get the code there with 綁定碼). 解除綁定 to unlink.';
+return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
+'Tap 功能選單 Menu for the full tappable menu.\n' +
+'· Photo / dish name: log a meal. 補記 昨天 <dish>: backfill.\n' +
+'· 今日 Today · 管理 manage · 詳細 detail · 刪除最後一筆 undo\n' +
+'· 建議吃什麼 What to eat · 喝水 500 water · 體重 65 weight · 便便 poop\n' +
+'· 週報 weekly · 昨天 yesterday · 體重趨勢 weight trend\n' +
+'· 常用 favorites · 加常用 拿鐵 150卡 add favorite\n' +
+'· 目標 goals · 設定目標 set goals · 進食窗口 fasting · 性格 persona\n' +
+'· 綁定 <code> link account · 綁定碼 get code · 我的id my ID\n' +
+'· 中文 / English switch language · 回報 <issue> feedback\n' +
+'中文說明：傳「中文」切換後再傳「說明」。';
 }
-return '🐼 Daily-Diet 熊貓教練 — ' + platformName + ' 指令\n' +
-'· 傳餐點照片：我會辨識並幫你記錄。\n' +
-'· 直接輸入食物名稱，例如「雞腿便當 600卡」：我會幫你記錄。\n' +
-'· 今日：查看今日總結。\n' +
-'· 建議吃什麼：AI 推薦下一餐。\n' +
-'· 喝水 500：記錄喝水 500ml。\n' +
-'· 體重 65：記錄體重（公斤）。只打「體重」可看歷史。\n' +
-'· 中文 / English：切換語言。\n' +
-'· 我的id：查看你的平台用戶 ID。\n' +
-'· 綁定 <碼>：把這個 ' + platformName + ' 帳號綁定主帳號、共用紀錄（先在主帳號傳「綁定碼」取得）。解除綁定可取消。';
+return '🐼 Daily-Diet 熊貓教練 — 全部功能（' + platformName + '）\n' +
+'點「功能選單」看完整可點選選單。\n' +
+'· 傳照片 / 食物名稱記錄；補記 昨天 雞腿便當 可補記\n' +
+'· 今日 · 管理 · 詳細 · 刪除最後一筆\n' +
+'· 建議吃什麼 · 喝水 500 · 體重 65 · 便便\n' +
+'· 週報 · 昨天 · 體重趨勢\n' +
+'· 常用 · 加常用 拿鐵 150卡 8蛋\n' +
+'· 目標 · 設定目標 · 進食窗口 · 性格\n' +
+'· 綁定 <碼> · 綁定碼 · 綁定狀態 · 我的id\n' +
+'· 中文 / English 切換語言 · 回報 <問題> 意見回報\n' +
+'English guide: send "English", then "help".';
 }
 
 /**
@@ -2008,6 +2014,137 @@ baseWater: Number(analysis.water) || 0,
 multiplier: 1,
 model_used: analysis.model_used || 'Gemini'
 };
+}
+
+// ========================================================
+// 2e. 完整功能選單 + LINE 功能對等 + 雙語 onboarding（2026-12-11 Winnie）
+// ========================================================
+// WhatsApp 功能選單必須完整：LINE 有的功能 WhatsApp 都要有。
+// 選單兩層：第一層 10 個分類（WhatsApp list 上限 10 列），點分類開第二層。
+// 每列 id 都是可直接執行的指令文字，沿用既有正規化路徑。
+var PLATFORM_WEB_APP_URL = 'https://winnie-lin.space/daily-diet/';
+
+function platformMenuCategories_(isEn) {
+return [
+{ id: 'menu:today', title: isEn ? '📊 Today' : '📊 今日', description: isEn ? 'Summary, meals, manage' : '今日總結、餐點、管理', rows: [
+{ id: '今日', title: isEn ? 'Today summary' : '今日總結', description: isEn ? "Today's calories & nutrients" : '查看今日熱量與營養' },
+{ id: '管理', title: isEn ? 'Manage meals' : '管理紀錄', description: isEn ? "Today's meal list" : '今日餐點清單' },
+{ id: '詳細', title: isEn ? 'Meal detail' : '餐點詳細', description: isEn ? 'Detail of last meal' : '查看上一餐詳細' },
+{ id: '刪除最後一筆', title: isEn ? 'Delete last' : '刪除最後一筆', description: isEn ? 'Undo last record' : '撤銷上一筆紀錄' },
+{ id: '建議吃什麼', title: isEn ? 'What to eat' : '建議吃什麼', description: isEn ? 'AI next-meal advice' : 'AI 推薦下一餐' }
+]},
+{ id: 'menu:record', title: isEn ? '✏️ Log' : '✏️ 記錄', description: isEn ? 'Photo, water, weight, poop' : '拍照、喝水、體重、便便', rows: [
+{ id: '拍照', title: isEn ? 'Photo log' : '拍照記錄', description: isEn ? 'Send a meal photo' : '傳餐點照片辨識' },
+{ id: '喝水 500', title: isEn ? 'Water +500ml' : '喝水 500', description: isEn ? 'Log 500ml water' : '記錄喝水 500ml' },
+{ id: '喝水 250', title: isEn ? 'Water +250ml' : '喝水 250', description: isEn ? 'Log 250ml water' : '記錄喝水 250ml' },
+{ id: '體重', title: isEn ? 'Weight' : '體重', description: isEn ? 'History; type 體重 65 to log' : '歷史；打「體重 65」記錄' },
+{ id: '便便', title: isEn ? 'Poop log' : '便便打卡', description: isEn ? 'Log bowel movement' : '記錄排便' },
+{ id: '常用', title: isEn ? 'Favorites' : '常用餐點', description: isEn ? 'Quick-log favorites' : '點選快速記錄常用' }
+]},
+{ id: 'menu:history', title: isEn ? '📈 History' : '📈 歷史趨勢', description: isEn ? 'Weekly, yesterday, charts' : '週報、昨天、圖表', rows: [
+{ id: '週報', title: isEn ? 'Weekly report' : '週報', description: isEn ? 'Last 7 days trend' : '近 7 天趨勢' },
+{ id: '昨天', title: isEn ? 'Yesterday' : '昨天', description: isEn ? "Yesterday's records" : '昨日紀錄' },
+{ id: '前天', title: isEn ? 'Day before' : '前天', description: isEn ? 'Records 2 days ago' : '前天紀錄' },
+{ id: '體重趨勢', title: isEn ? 'Weight trend' : '體重趨勢', description: isEn ? 'Weight & poop chart data' : '體態與排便趨勢' },
+{ id: '選單', title: isEn ? 'Web app' : 'Web App', description: isEn ? 'Open full web diary' : '開啟完整網頁日記' }
+]},
+{ id: 'menu:goals', title: isEn ? '🎯 Goals' : '🎯 目標設定', description: isEn ? 'Goals, fasting, carbs' : '目標、斷食、碳水', rows: [
+{ id: '目標', title: isEn ? 'My goals' : '我的目標', description: isEn ? 'Current daily goals' : '查看目前目標' },
+{ id: '設定目標', title: isEn ? 'Set goals' : '設定目標', description: isEn ? 'AI goal guide' : 'AI 體態目標導引' },
+{ id: '進食窗口', title: isEn ? 'Eating window' : '進食窗口', description: isEn ? 'Fasting window status' : '斷食窗口狀態' },
+{ id: '開啟碳水', title: isEn ? 'Track carbs on' : '開啟碳水', description: isEn ? 'Show carbs & fat' : '顯示碳水與脂肪' },
+{ id: '關閉碳水', title: isEn ? 'Track carbs off' : '關閉碳水', description: isEn ? 'Hide carbs & fat' : '隱藏碳水與脂肪' },
+{ id: '性格', title: isEn ? 'Coach persona' : '教練性格', description: isEn ? 'Tsundere / gentle / hardcore' : '傲嬌 / 溫柔 / 魔鬼' }
+]},
+{ id: 'menu:favorites', title: isEn ? '⭐ Favorites' : '⭐ 常用管理', description: isEn ? 'Add, edit, reorder favorites' : '新增、調整、排序常用', rows: [
+{ id: '常用', title: isEn ? 'Favorites list' : '常用清單', description: isEn ? 'Tap to quick-log' : '點選快速記錄' },
+{ id: '常用管理', title: isEn ? 'Manage favorites' : '常用管理', description: isEn ? 'View & reorder' : '查看與排序' },
+{ id: '加常用說明', title: isEn ? 'How to add' : '如何加常用', description: isEn ? 'Add favorite guide' : '新增常用說明' },
+{ id: '刪除常用', title: isEn ? 'Delete favorite' : '刪除常用', description: isEn ? 'Pick one to delete' : '點選要刪除的常用' }
+]},
+{ id: 'menu:account', title: isEn ? '🔗 Account' : '🔗 帳號綁定', description: isEn ? 'Link, status, my ID' : '綁定、狀態、我的 ID', rows: [
+{ id: '綁定碼', title: isEn ? 'Binding code' : '綁定碼', description: isEn ? 'Get a one-time code' : '產生一次性綁定碼' },
+{ id: '綁定狀態', title: isEn ? 'Link status' : '綁定狀態', description: isEn ? 'Check linked account' : '查看綁定狀態' },
+{ id: '解除綁定', title: isEn ? 'Unlink' : '解除綁定', description: isEn ? 'Unlink main account' : '解除與主帳號綁定' },
+{ id: '我的id', title: isEn ? 'My ID' : '我的id', description: isEn ? 'Show platform user ID' : '查看平台用戶 ID' },
+{ id: '刪除所有資料', title: isEn ? 'Delete all data' : '刪除所有資料', description: isEn ? 'Erase everything (confirm)' : '銷毀全部資料（需確認）' }
+]},
+{ id: 'menu:language', title: '🌐 Language 語言', description: '中文 / English', rows: [
+{ id: '中文', title: '繁體中文', description: '切換為繁體中文介面' },
+{ id: 'English', title: 'English', description: 'Switch to English interface' },
+{ id: '說明', title: isEn ? 'Help (中文說明)' : '說明 Help', description: isEn ? 'Full command guide' : '完整指令說明' }
+]},
+{ id: 'menu:help', title: isEn ? '💡 Help & more' : '💡 說明與其他', description: isEn ? 'Help, news, feedback, support' : '說明、新功能、回報、支持', rows: [
+{ id: '說明', title: isEn ? 'Help' : '說明', description: isEn ? 'Full command guide' : '完整指令說明' },
+{ id: '歡迎', title: isEn ? 'Welcome guide' : '歡迎導引', description: isEn ? 'Getting started (中/EN)' : '新手上手（中英雙語）' },
+{ id: '新功能', title: isEn ? "What's new" : '新功能', description: isEn ? 'Latest updates' : '最新功能更新' },
+{ id: '回報說明', title: isEn ? 'Feedback' : '問題回報', description: isEn ? 'Report a bug / suggestion' : '回報問題或建議' },
+{ id: '贊助', title: isEn ? 'Support us' : '支持贊助', description: isEn ? 'Support the project' : '支持專案' }
+]}
+];
+}
+
+/** 傳完整功能選單（categoryId 空 = 第一層分類；有值 = 第二層）。 */
+function sendPlatformMenu_(ctx, isEn, props, categoryId) {
+var cats = platformMenuCategories_(isEn);
+var cat = null;
+cats.forEach(function (c) { if (c.id === categoryId) cat = c; });
+var rows = cat ? cat.rows : cats.map(function (c) {
+return { id: c.id, title: c.title, description: c.description };
+});
+var body = cat
+? (isEn ? cat.title + '\nTap an item:' : cat.title + '\n點選功能：')
+: (isEn
+? '🐼 Daily Diet menu — tap a category. You can also send a meal photo or type a food name anytime!'
+: '🐼 Daily Diet 功能選單 — 點選分類。也可以隨時傳餐點照片或輸入食物名稱記錄！');
+if (ctx.platform === 'whatsapp') {
+var res = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), body,
+isEn ? 'Menu' : '功能選單', rows, props, ctx.tokens);
+if (res && res.success) return res;
+}
+var lines = rows.map(function (r) { return '· ' + r.title + '（' + r.id + '）— ' + r.description; });
+if (ctx.platform === 'messenger') {
+return sendMessengerText(ctx.userId.replace(/^FB:/, ''), body + '\n' + lines.join('\n'), props,
+rows.slice(0, 13).map(function (r) { return { id: r.id, title: r.title.slice(0, 20), payload: r.id }; }), ctx.tokens);
+}
+return sendPlatformTextWithActions(ctx, body + '\n' + lines.join('\n'), props);
+}
+
+/** 雙語歡迎 / 語言選擇：中英並列，各選項用自己的語言說明。 */
+function platformWelcomeText_(platform) {
+var platformName = platform === 'whatsapp' ? 'WhatsApp'
+: platform === 'telegram' ? 'Telegram' : 'Messenger';
+return '🐼 歡迎來到 Daily Diet 熊貓教練！\n' +
+'傳餐點照片或輸入食物名稱，我會幫你計算熱量、蛋白質並記錄。點「功能選單」看全部功能。\n' +
+'請先選擇語言：點「中文」使用繁體中文。\n\n' +
+'🐼 Welcome to Daily Diet Panda Coach on ' + platformName + '!\n' +
+'Send a meal photo or type a food name, and I will calculate calories and protein and log it for you. Tap "Menu" to see all features.\n' +
+'Please choose your language: tap "English" for English.';
+}
+
+function sendPlatformWelcome_(ctx, props) {
+var text = platformWelcomeText_(ctx.platform);
+var buttons = [
+{ id: '中文', title: '中文', payload: '中文' },
+{ id: 'English', title: 'English', payload: 'English' },
+{ id: '功能選單', title: '功能選單 Menu', payload: '功能選單' }
+];
+if (ctx.platform === 'whatsapp') {
+var res = sendWhatsAppText(ctx.userId.replace(/^WA:/, ''), text, props, buttons, ctx.tokens);
+if (res && res.success) return res;
+}
+if (ctx.platform === 'messenger') {
+return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, buttons, ctx.tokens);
+}
+return sendPlatformTextWithActions(ctx, text, props);
+}
+
+/** 語言切換雙語確認（切換後語言為主，另一語言附一句）。 */
+function platformBilingualLangReply_(lang) {
+if (lang === 'en') {
+return '🌐 Language switched to English! 🐼✨\nPanda Coach will now analyze meals and reply in English. Tap "Menu" for all features.\n（隨時點「中文」可切回繁體中文）';
+}
+return '🌐 語言已切換為繁體中文！🐼✨\n熊貓教練會用繁體中文分析飲食與回覆。點「功能選單」看全部功能。\n(Tap "English" anytime to switch back)';
 }
 
 /**
@@ -2178,36 +2315,25 @@ return cmdDone_();
 }
 
 // 💡 說明：Messenger 掛快速回覆；WhatsApp 用選單列表訊息，失敗時退回按鈕 / 純文字
-if (text === '說明' || text === '幫助' || text === '指令' || text === '功能' || lower === 'help' || lower === 'guide') {
+if (text === '說明' || text === '幫助' || text === '指令' || text === '功能' || text === '使用說明' ||
+text === '教學' || text === '功能清單' || text === '全部功能' || lower === 'help' || lower === 'guide') {
 sendPlatformHelpImage_(ctx, props);
-if (ctx.platform === 'whatsapp') {
-const listRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), platformHelpText_(isEn, ctx.platform), '功能選單', [
-{ id: '今日', title: '今日', description: isEn ? "Today's summary" : '查看今日總結' },
-{ id: '建議吃什麼', title: '建議吃什麼', description: isEn ? 'AI meal recommendation' : 'AI 推薦下一餐' },
-{ id: '喝水 500', title: '喝水 500', description: isEn ? 'Log 500ml water' : '記錄喝水 500ml' },
-{ id: '體重', title: '體重', description: isEn ? 'Weight history' : '查看體重紀錄' },
-{ id: '我的id', title: '我的id', description: isEn ? 'Show my user ID' : '查看平台用戶 ID' }
-], props, ctx.tokens);
-if (!listRes || !listRes.success) {
 trackSend_(sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props));
-} else {
-trackSend_(listRes);
-}
-} else {
-trackSend_(sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props));
-}
+trackSend_(sendPlatformMenu_(ctx, isEn, props, ''));
 return cmdDone_();
 }
 
 // 🌐 語言切換
-if (text === '中文' || lower === 'chinese') {
+if (text === '中文' || text === '繁體中文' || text === '切換中文' || lower === 'chinese') {
 if (typeof setUserLanguage === 'function') setUserLanguage(userId, 'zh', userGistId, githubPat, props);
-trackSend_(sendPlatformNoticeCard_(ctx, '🌐 語言切換', '繁體中文', '語言已成功切換為繁體中文！🐼✨', [], platformLanguageSwitchReply_('zh'), false, props));
+trackSend_(sendPlatformNoticeCard_(ctx, '🌐 語言切換 Language', '繁體中文', '語言已切換為繁體中文！🐼✨', [], platformBilingualLangReply_('zh'), false, props));
+trackSend_(sendPlatformMenu_(ctx, false, props, ''));
 return cmdDone_();
 }
-if (text === 'English' || lower === 'english') {
+if (text === 'English' || text === '英文' || text === '切換英文' || lower === 'english') {
 if (typeof setUserLanguage === 'function') setUserLanguage(userId, 'en', userGistId, githubPat, props);
-trackSend_(sendPlatformNoticeCard_(ctx, '🌐 Language', 'English', 'Language switched to English! 🐼✨', [], platformLanguageSwitchReply_('en'), true, props));
+trackSend_(sendPlatformNoticeCard_(ctx, '🌐 Language 語言', 'English', 'Language switched to English! 🐼✨', [], platformBilingualLangReply_('en'), true, props));
+trackSend_(sendPlatformMenu_(ctx, true, props, ''));
 return cmdDone_();
 }
 
@@ -2224,7 +2350,7 @@ return cmdDone_();
 }
 
 // 🍽️ 建議吃什麼
-if (text === '建議吃什麼' || text === '吃什麼' || text === '下一餐' ||
+if (text === '建議吃什麼' || text === '吃什麼' || text === '吃啥' || text === '下一餐' || text === '推薦' || text === '飲食建議' ||
 lower === 'what should i eat' || lower === 'what to eat' || lower === 'recommend') {
 const todayLogs = cachedTodayLogs_(getTodayDateString());
 const goals = cachedGoals_();
@@ -2323,6 +2449,475 @@ lines,
 isEn, props));
 }
 return cmdDone_();
+}
+
+// ===== LINE 功能對等補齊（2026-12-11）=====
+var notice_ = function (title, hero, sub, lines, body) {
+trackSend_(sendPlatformNoticeCard_(ctx, title, hero, sub, lines || [], body, isEn, props));
+return cmdDone_();
+};
+var todayStr_ = getTodayDateString();
+var dateOffsetStr_ = function (days) {
+return Utilities.formatDate(new Date(Date.now() - days * 86400000), 'Asia/Taipei', 'yyyy-MM-dd');
+};
+
+// 功能選單（兩層）/ 選單 / App
+if (text === '功能選單' || lower === 'menu' || text === '選單' || text === '主選單' ||
+text === 'App' || lower === 'app' || text === '日記' || text.indexOf('menu:') === 0) {
+if (text === 'App' || lower === 'app' || text === '日記') {
+return notice_(isEn ? '🌐 Web App' : '🌐 Web App', 'Daily Diet',
+isEn ? 'Full diary, charts & settings' : '完整日記、圖表與設定',
+[PLATFORM_WEB_APP_URL],
+(isEn ? '🌐 Open the full web diary:\n' : '🌐 開啟完整網頁日記：\n') + PLATFORM_WEB_APP_URL +
+(isEn ? '\nBind your account (綁定碼) to sync records.' : '\n綁定帳號後紀錄會同步（傳「綁定碼」取得綁定碼）。'));
+}
+trackSend_(sendPlatformMenu_(ctx, isEn, props, text.indexOf('menu:') === 0 ? text : ''));
+return cmdDone_();
+}
+// 歡迎 / 開始（雙語）
+if (text === '歡迎' || text === '開始' || lower === 'start' || lower === 'welcome') {
+trackSend_(sendPlatformWelcome_(ctx, props));
+return cmdDone_();
+}
+// 問候
+if (['你好', '哈囉', '早安', '午安', '晚安'].indexOf(text) >= 0 || ['hi', 'hello', 'hey'].indexOf(lower) >= 0) {
+trackSend_(sendPlatformWelcome_(ctx, props));
+return cmdDone_();
+}
+// 切換語言（雙語選擇）
+if (text === '切換語言' || text === '換語言' || text === '語言' || text === '雙語' ||
+lower === 'language' || lower === 'switch language') {
+trackSend_(sendPlatformMenu_(ctx, isEn, props, 'menu:language'));
+return cmdDone_();
+}
+// 新功能
+if (text === '新功能' || text === '更新' || text === '最新功能' || lower === "what's new" || lower === 'whatsnew' || lower === 'news') {
+return notice_(isEn ? "🚀 What's new" : '🚀 新功能',
+isEn ? 'Cards, menu & linking' : '卡片、完整選單、帳號綁定', '',
+isEn
+? ['· Polished image cards with tappable buttons', '· Full feature menu (tap Menu)', '· Account linking across platforms （綁定碼）', '· Bilingual 中文 / English onboarding']
+: ['· 精美圖片卡片 + 可點按按鈕', '· 完整功能選單（點「功能選單」）', '· 跨平台帳號綁定（傳「綁定碼」）', '· 中英雙語歡迎與語言切換'],
+(isEn ? "🚀 What's new:\n" : '🚀 新功能：\n') +
+(isEn ? 'Image cards, full menu, account linking, bilingual onboarding. Tap Menu to explore! 🐼'
+: '圖片卡片、完整功能選單、帳號綁定、雙語 onboarding。點「功能選單」探索！🐼'));
+}
+// 拍照導引
+if (text === '拍照' || text === '拍照辨識' || text === '拍餐點' || lower === 'camera') {
+return notice_(isEn ? '📸 Photo log' : '📸 拍照記錄',
+isEn ? 'Send a meal photo' : '傳餐點照片給我', '',
+isEn ? ['Tap + / camera below', 'Photo of the whole meal works best', 'Add a caption like "half portion" if needed']
+: ['點下方 + / 相機傳照片', '整份餐點入鏡辨識最準', '可加說明如「吃一半」'],
+isEn ? '📸 Send a meal photo and I will analyze calories & protein and log it! 🐼'
+: '📸 直接傳餐點照片給我，我會辨識熱量與蛋白質並記錄！🐼');
+}
+// 教練性格
+if (text === '性格' || text === '教練性格' || text === '切換性格' || text === '換教練' || lower === 'persona') {
+var curPersona = (typeof getUserPersona === 'function') ? getUserPersona(userId, props, userGistId, githubPat) : 'tsundere';
+return notice_(isEn ? '🎭 Coach persona' : '🎭 教練性格',
+isEn ? 'Current: ' + curPersona : '目前：' + curPersona, '',
+isEn ? ['Send: 傲嬌 (tsundere)', 'Send: 溫柔 (gentle)', 'Send: 魔鬼 (hardcore)']
+: ['傳「傲嬌」毒舌教練', '傳「溫柔」治癒天使', '傳「魔鬼」魔鬼士官長'],
+isEn ? '🎭 Choose persona: send 傲嬌 / 溫柔 / 魔鬼 🐼' : '🎭 選擇教練性格：傳「傲嬌」「溫柔」或「魔鬼」🐼');
+}
+var personaMatch_ = text.match(/^(?:切換|換成|設定性格)?\s*(傲嬌|毒舌|溫柔|天使|治癒|魔鬼|鐵血|熱血)$/);
+if (personaMatch_) {
+var pMap = { '傲嬌': 'tsundere', '毒舌': 'tsundere', '溫柔': 'gentle', '天使': 'gentle', '治癒': 'gentle', '魔鬼': 'hardcore', '鐵血': 'hardcore', '熱血': 'hardcore' };
+var pTarget = pMap[personaMatch_[1]];
+if (typeof setUserPersona === 'function') setUserPersona(userId, pTarget, userGistId, githubPat, props);
+return notice_(isEn ? '🎭 Persona' : '🎭 教練性格', personaMatch_[1], '',
+[], isEn ? '🎭 Persona switched to ' + pTarget + '! Send a meal photo to test 🐼'
+: '🎭 已切換為「' + personaMatch_[1] + '」教練！傳餐點照片測試看看吧 🐼');
+}
+// 碳水開關
+if (text === '開啟碳水' || text === '記錄碳水' || text === '顯示碳水' || lower === 'enable carbs' || lower === 'show carbs' ||
+text === '關閉碳水' || text === '隱藏碳水' || lower === 'disable carbs' || lower === 'hide carbs') {
+var enableCarbs = !(text.indexOf('關閉') === 0 || text.indexOf('隱藏') === 0 || lower.indexOf('disable') === 0 || lower.indexOf('hide') === 0);
+if (typeof setUserCarbsFatToggle === 'function') setUserCarbsFatToggle(userId, enableCarbs, userGistId, githubPat, props);
+return notice_(isEn ? '🍞 Carbs & fat' : '🍞 碳水與脂肪',
+enableCarbs ? (isEn ? 'Tracking ON' : '已開啟') : (isEn ? 'Tracking OFF' : '已關閉'), '', [],
+enableCarbs
+? (isEn ? '🍞 Carbs & fat tracking is ON.' : '🍞 已開啟碳水與脂肪追蹤。')
+: (isEn ? '🍞 Carbs & fat tracking is OFF.' : '🍞 已關閉碳水與脂肪追蹤。'));
+}
+// 目標查看
+if (text === '目標' || text === '我的目標' || text === '每日目標' || lower === 'goals' || lower === 'goal') {
+var g0 = cachedGoals_();
+var gLines = [
+(isEn ? '🔥 Calories: ' : '🔥 熱量：') + g0.calories + ' kcal',
+(isEn ? '🍖 Protein: ' : '🍖 蛋白質：') + g0.protein + 'g',
+(isEn ? '💧 Water: ' : '💧 水分：') + g0.water + 'ml',
+(isEn ? '🍞 Carbs: ' : '🍞 碳水：') + (g0.carbs || '-') + 'g · ' + (isEn ? 'Fat: ' : '脂肪：') + (g0.fat || '-') + 'g',
+(isEn ? '⏰ Eating window: ' : '⏰ 進食窗口：') + (g0.fasting_enabled ? (g0.fasting_start + ' ~ ' + g0.fasting_end) : (isEn ? 'off' : '未開啟'))
+];
+return notice_(isEn ? '🎯 My goals' : '🎯 我的目標', g0.calories + ' kcal',
+(isEn ? 'Protein ' : '蛋白質 ') + g0.protein + 'g · ' + (isEn ? 'Water ' : '水分 ') + g0.water + 'ml',
+gLines, (isEn ? '🎯 Daily goals\n' : '🎯 每日目標\n') + gLines.join('\n') +
+(isEn ? '\nSend 設定目標 for AI guide, or 改目標 1800卡 120蛋 to adjust.' : '\n傳「設定目標」看 AI 導引，或「改目標 1800卡 120蛋」直接調整。'));
+}
+// 進食窗口
+if (text === '進食窗口' || text === '斷食' || text === '斷食時間' || lower === 'fasting' || lower === 'eating window') {
+var g1 = cachedGoals_();
+var outside = g1.fasting_enabled && typeof isOutsideEatingWindow === 'function'
+? isOutsideEatingWindow(new Date(), g1.fasting_start, g1.fasting_end) : false;
+return notice_(isEn ? '⏰ Eating window' : '⏰ 進食窗口',
+g1.fasting_enabled ? (g1.fasting_start + ' ~ ' + g1.fasting_end) : (isEn ? 'Off' : '未開啟'),
+g1.fasting_enabled ? (outside ? (isEn ? 'Fasting now' : '目前斷食中') : (isEn ? 'Eating window now' : '目前進食時段')) : '',
+[isEn ? 'Adjust in Web App settings; syncs automatically.' : '在 Web App 設定調整，會自動同步。', PLATFORM_WEB_APP_URL],
+(isEn ? '⏰ Eating window: ' : '⏰ 進食窗口：') +
+(g1.fasting_enabled ? g1.fasting_start + ' ~ ' + g1.fasting_end : (isEn ? 'off (recommended 12:00 ~ 20:00)' : '未開啟（建議 12:00 ~ 20:00）')) +
+'\n' + PLATFORM_WEB_APP_URL);
+}
+// 設定目標導引 / 改目標數值
+if (text === '設定目標' || text === '目標設定' || text === '推薦目標' || lower === 'set goal') {
+return notice_(isEn ? '🎯 Set goals' : '🎯 設定目標',
+isEn ? 'Tell me about you' : '告訴我你的狀況', '',
+isEn ? ['Example: 改目標 1800卡 120蛋 2500水', 'Or set precisely in Web App', PLATFORM_WEB_APP_URL]
+: ['例如：改目標 1800卡 120蛋 2500水', '或到 Web App 精確設定', PLATFORM_WEB_APP_URL],
+(isEn ? '🎯 Send e.g. "改目標 1800卡 120蛋 2500水" to set goals directly, or open:\n'
+: '🎯 直接傳「改目標 1800卡 120蛋 2500水」即可設定，或開啟：\n') + PLATFORM_WEB_APP_URL);
+}
+var goalUpdateMatch_ = text.match(/^(?:改目標|設定目標|修改目標|調整目標|set goal)\s+(.+)$/i);
+if (goalUpdateMatch_ && /\d/.test(goalUpdateMatch_[1])) {
+var gu = goalUpdateMatch_[1];
+var newGoals = Object.assign({}, cachedGoals_());
+var mCal = gu.match(/(\d+)\s*(?:kcal|cal|大卡|卡)/i); if (mCal) newGoals.calories = Number(mCal[1]);
+var mPro = gu.match(/(\d+(?:\.\d+)?)\s*(?:g|克)?\s*(?:蛋|蛋白質)/i) || gu.match(/蛋白質\s*(\d+(?:\.\d+)?)/i); if (mPro) newGoals.protein = Number(mPro[1]);
+var mWat = gu.match(/(\d+)\s*(?:ml|cc|水)/i); if (mWat) newGoals.water = Number(mWat[1]);
+var mCarb = gu.match(/碳水\s*(\d+(?:\.\d+)?)/i); if (mCarb) newGoals.carbs = Number(mCarb[1]);
+var mFat = gu.match(/脂肪\s*(\d+(?:\.\d+)?)/i); if (mFat) newGoals.fat = Number(mFat[1]);
+if (typeof syncGoalsToUserGist === 'function' && userGistId) syncGoalsToUserGist(newGoals, githubPat, userGistId);
+try {
+if (typeof userCachePut_ === 'function') {
+userCachePut_('CALORIE_GOAL_' + userId, String(newGoals.calories));
+userCachePut_('PROTEIN_GOAL_' + userId, String(newGoals.protein));
+userCachePut_('WATER_GOAL_' + userId, String(newGoals.water));
+}
+if (msgCache) msgCache.goals = newGoals;
+} catch (e) {}
+return notice_(isEn ? '🎯 Goals updated' : '🎯 目標已更新', newGoals.calories + ' kcal',
+(isEn ? 'Protein ' : '蛋白質 ') + newGoals.protein + 'g · ' + (isEn ? 'Water ' : '水分 ') + newGoals.water + 'ml', [],
+(isEn ? '🎯 Goals updated: ' : '🎯 目標已更新：') + newGoals.calories + ' kcal / ' +
+newGoals.protein + 'g / ' + newGoals.water + 'ml 🐼');
+}
+// 週報 / 趨勢
+if (text === '週報' || text === '趨勢' || text === '歷史' || text === '圖表' || lower === 'weekly' || lower === 'trend') {
+var week = (typeof getRecentDaysLogs === 'function') ? getRecentDaysLogs(userId, 7, props, userGistId, userLang) : [];
+var wLines = week.map(function (d) {
+return '· ' + d.displayDate + ' ' + (d.dayOfWeek || '') + '：' + d.totalCal + ' kcal / ' + d.totalPro + 'g / 💧' + d.totalWater + 'ml（' + d.count + (isEn ? ' meals)' : ' 餐）');
+});
+var avgCal = week.length ? Math.round(week.reduce(function (s, d) { return s + d.totalCal; }, 0) / week.length) : 0;
+return notice_(isEn ? '📈 Weekly report' : '📈 週報趨勢',
+(isEn ? 'Avg ' : '平均 ') + avgCal + ' kcal', isEn ? 'Last 7 days' : '近 7 天',
+wLines, (isEn ? '📈 Last 7 days\n' : '📈 近 7 天\n') + wLines.join('\n'));
+}
+// 昨天 / 前天 / 指定日期
+var histDate_ = null;
+if (text === '昨天' || text === '昨日' || lower === 'yesterday') histDate_ = dateOffsetStr_(1);
+else if (text === '前天') histDate_ = dateOffsetStr_(2);
+else {
+var dm = text.match(/^(?:查|歷史|紀錄)?\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/) ||
+text.match(/^(?:查|歷史|紀錄)?\s*(\d{1,2})[-/.月](\d{1,2})日?$/);
+if (dm) {
+histDate_ = dm.length === 4
+? dm[1] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[3]).padStart(2, '0')
+: new Date().getFullYear() + '-' + String(dm[1]).padStart(2, '0') + '-' + String(dm[2]).padStart(2, '0');
+}
+}
+if (histDate_) {
+var hLogs = cachedTodayLogs_(histDate_);
+var hTot = platformSumTotals_(hLogs);
+var hLines = hLogs.map(function (l) {
+return '· ' + (l.time || '') + ' ' + (l.dish_name || '') + ' ' + (Number(l.calories) || 0) + ' kcal';
+});
+return notice_('📅 ' + histDate_, hTot.cal + ' kcal',
+(isEn ? 'Protein ' : '蛋白質 ') + hTot.pro + 'g · 💧' + hTot.wat + 'ml',
+hLines.length ? hLines : [isEn ? 'No records that day.' : '這天沒有紀錄。'],
+'📅 ' + histDate_ + '：' + hTot.cal + ' kcal / ' + hTot.pro + 'g / 💧' + hTot.wat + 'ml\n' + hLines.join('\n'));
+}
+// 詳細
+var detailMatch_ = text.match(/^(?:詳細|詳情|info|detail)(?:\s+(.+))?$/i);
+if (detailMatch_) {
+var dLogs = cachedTodayLogs_(todayStr_);
+var target = null;
+if (detailMatch_[1]) {
+var q = detailMatch_[1].trim();
+target = dLogs.filter(function (l) { return String(l.dish_name || '').indexOf(q) >= 0; })[0] ||
+dLogs[Number(q) - 1] || null;
+} else target = dLogs[dLogs.length - 1] || null;
+if (!target) {
+return notice_(isEn ? '🔍 Meal detail' : '🔍 餐點詳細', isEn ? 'No meal yet' : '還沒有餐點', '', [],
+isEn ? '🔍 No meal recorded today yet. Send a photo to log one! 🐼' : '🔍 今天還沒有餐點紀錄，傳照片記錄一餐吧！🐼');
+}
+var dLines = [
+'🔥 ' + (Number(target.calories) || 0) + ' kcal · 🍖 ' + (Number(target.protein) || 0) + 'g',
+'🍞 ' + (isEn ? 'Carbs ' : '碳水 ') + (Number(target.carbs) || 0) + 'g · ' + (isEn ? 'Fat ' : '脂肪 ') + (Number(target.fat) || 0) + 'g · 💧 ' + (Number(target.water) || 0) + 'ml'
+];
+if (target.comment || target.panda_comment) dLines.push('🐼 ' + (target.panda_comment || target.comment));
+return notice_(isEn ? '🔍 Meal detail' : '🔍 餐點詳細', target.dish_name || '',
+(target.time || '') + ' · ' + (Number(target.calories) || 0) + ' kcal', dLines,
+'🔍 ' + (target.dish_name || '') + '\n' + dLines.join('\n'));
+}
+// 管理紀錄（清單點選看詳細）
+if (text === '管理' || text === '管理紀錄' || text === '清單' || text === '紀錄' || lower === 'manage') {
+var mLogs = cachedTodayLogs_(todayStr_);
+if (ctx.platform === 'whatsapp' && mLogs.length) {
+var mRows = mLogs.slice(0, 9).map(function (l) {
+return { id: '詳細 ' + String(l.dish_name || '').slice(0, 30), title: String(l.dish_name || '').slice(0, 24),
+description: (l.time || '') + ' · ' + (Number(l.calories) || 0) + ' kcal' };
+});
+mRows.push({ id: '刪除最後一筆', title: isEn ? 'Delete last' : '刪除最後一筆', description: isEn ? 'Undo last record' : '撤銷上一筆' });
+var mRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
+isEn ? "📋 Today's meals — tap for detail:" : '📋 今日餐點 — 點選看詳細：',
+isEn ? 'Meals' : '餐點清單', mRows, props, ctx.tokens);
+if (mRes && mRes.success) { trackSend_(mRes); return cmdDone_(); }
+}
+var mLines = mLogs.map(function (l, i) {
+return (i + 1) + '. ' + (l.time || '') + ' ' + (l.dish_name || '') + ' ' + (Number(l.calories) || 0) + ' kcal';
+});
+return notice_(isEn ? "📋 Today's meals" : '📋 今日餐點清單',
+mLogs.length + (isEn ? ' meals' : ' 餐'), '',
+mLines.length ? mLines : [isEn ? 'No meals yet.' : '還沒有餐點。'],
+(isEn ? "📋 Today's meals\n" : '📋 今日餐點\n') + mLines.join('\n') +
+(isEn ? '\nSend 詳細 <name> for detail, 刪除 <name> to delete.' : '\n傳「詳細 餐名」看詳細、「刪除 餐名」刪除。'));
+}
+// 便便
+var poopMatch_ = text.match(/^(?:排便|大便|便便|便便打卡|上廁所|poop|💩)(?:\s*(.+))?$/i);
+if (poopMatch_ && text !== '便便紀錄' && text !== '排便紀錄') {
+if (typeof savePoopLog === 'function') savePoopLog(userId, Date.now(), userGistId, githubPat, props);
+return notice_(isEn ? '💩 Poop logged' : '💩 便便打卡', isEn ? 'Logged!' : '已記錄！', '', [],
+isEn ? '💩 Poop logged. Gut health on track! 🐼' : '💩 已記錄排便，腸道健康加油！🐼');
+}
+// 體重趨勢 / 體態
+if (/^(?:體重趨勢|體重紀錄|體重圖表|體態紀錄|排便紀錄|便便紀錄|weight\s*(?:chart|trend|history)|poop\s*(?:chart|trend|history))$/i.test(text)) {
+var wh = (typeof getUserWeightHistory === 'function') ? getUserWeightHistory(userId, 14, props, userGistId) : [];
+var ph = (typeof getUserPoopHistory === 'function') ? getUserPoopHistory(userId, 14, props, userGistId) : [];
+var tLines = (wh || []).slice(0, 7).map(function (w) { return '⚖️ ' + (w.date || '') + '：' + w.weight + ' kg'; });
+tLines.push('💩 ' + (isEn ? 'Poop records (14d): ' : '近 14 天排便：') + ((ph || []).length));
+return notice_(isEn ? '📈 Body trend' : '📈 體態趨勢',
+wh && wh.length ? wh[0].weight + ' kg' : (isEn ? 'No weight yet' : '尚無體重'),
+isEn ? 'Latest weight' : '最新體重', tLines,
+(isEn ? '📈 Body trend\n' : '📈 體態趨勢\n') + tLines.join('\n') + '\n' + PLATFORM_WEB_APP_URL);
+}
+// 常用清單（點選快速記錄）
+if (text === '常用' || text === '收藏' || text === '常用餐點' || lower === 'favorites' || lower === 'fav') {
+var favs = (typeof getUserFavorites === 'function') ? getUserFavorites(userId, props, userGistId) : [];
+if (ctx.platform === 'whatsapp' && favs.length) {
+var fRows = favs.slice(0, 10).map(function (f) {
+return { id: '常用記錄 ' + String(f.dish_name || '').slice(0, 40), title: String(f.dish_name || '').slice(0, 24),
+description: (Number(f.calories) || 0) + ' kcal / ' + (Number(f.protein) || 0) + 'g' };
+});
+var fRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
+isEn ? '⭐ Favorites — tap to log:' : '⭐ 常用餐點 — 點選快速記錄：',
+isEn ? 'Favorites' : '常用餐點', fRows, props, ctx.tokens);
+if (fRes && fRes.success) { trackSend_(fRes); return cmdDone_(); }
+}
+var fLines = favs.map(function (f) { return '· ' + f.dish_name + ' ' + (Number(f.calories) || 0) + ' kcal'; });
+return notice_(isEn ? '⭐ Favorites' : '⭐ 常用餐點',
+favs.length + (isEn ? ' items' : ' 項'), '',
+fLines.length ? fLines : [isEn ? 'None yet. Send 加常用說明' : '還沒有，傳「加常用說明」看教學'],
+(isEn ? '⭐ Favorites\n' : '⭐ 常用餐點\n') + fLines.join('\n') +
+(isEn ? '\nSend 常用記錄 <name> to log.' : '\n傳「常用記錄 餐名」快速記錄。'));
+}
+var favLogMatch_ = text.match(/^常用記錄\s+(.+)$/);
+if (favLogMatch_) {
+var favs2 = (typeof getUserFavorites === 'function') ? getUserFavorites(userId, props, userGistId) : [];
+var fav = favs2.filter(function (f) { return String(f.dish_name || '').indexOf(favLogMatch_[1].trim()) >= 0; })[0];
+if (!fav) return notice_(isEn ? '⭐ Favorites' : '⭐ 常用餐點', isEn ? 'Not found' : '找不到', '', [],
+isEn ? '⭐ Favorite not found. Send 常用 to list.' : '⭐ 找不到這個常用，傳「常用」看清單。');
+var tsF = Date.now();
+var favMeal = { id: tsF, timestamp: tsF, date: todayStr_,
+time: Utilities.formatDate(new Date(tsF), 'Asia/Taipei', 'HH:mm'),
+dish_name: fav.dish_name, calories: Number(fav.calories) || 0, protein: Number(fav.protein) || 0,
+carbs: Number(fav.carbs) || 0, fat: Number(fav.fat) || 0, water: Number(fav.water) || 0,
+comment: isEn ? '⭐ Favorite quick log' : '⭐ 常用快速記錄' };
+saveMealLog(userId, favMeal, userGistId, githubPat, props);
+trackSend_(sendPlatformMealConfirm_(ctx, favMeal, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props));
+return cmdDone_();
+}
+// 常用管理 / 加常用說明 / 加改刪排序常用
+if (text === '常用管理' || text === '管理常用') {
+var favs3 = (typeof getUserFavorites === 'function') ? getUserFavorites(userId, props, userGistId) : [];
+var fmLines = favs3.map(function (f, i) { return (i + 1) + '. ' + f.dish_name + ' ' + (Number(f.calories) || 0) + ' kcal'; });
+return notice_(isEn ? '⭐ Manage favorites' : '⭐ 常用管理', favs3.length + (isEn ? ' items' : ' 項'), '',
+fmLines.concat(isEn ? ['Add: 加常用 Latte 150卡 8蛋', 'Delete: 刪除常用 <name>', 'Pin: 常用置頂 <name>']
+: ['新增：加常用 拿鐵 150卡 8蛋', '刪除：刪除常用 餐名', '置頂：常用置頂 餐名']),
+(isEn ? '⭐ Manage favorites\n' : '⭐ 常用管理\n') + fmLines.join('\n'));
+}
+if (text === '加常用說明') {
+return notice_(isEn ? '⭐ Add favorite' : '⭐ 新增常用',
+isEn ? 'One line is enough' : '一行搞定', '',
+isEn ? ['Example: 加常用 Latte 150卡 8蛋 350水', 'Edit: 改常用 Latte 180卡', 'Delete: 刪除常用 Latte']
+: ['例如：加常用 拿鐵 150卡 8蛋 350水', '調整：改常用 拿鐵 180卡', '刪除：刪除常用 拿鐵'],
+isEn ? '⭐ Send e.g. "加常用 Latte 150卡 8蛋 350水" 🐼' : '⭐ 傳「加常用 拿鐵 150卡 8蛋 350水」即可新增 🐼');
+}
+var favAddMatch_ = text.match(/^(加常用|新增常用|加入常用|改常用|調整常用|修改常用)\s+(.+)$/);
+if (favAddMatch_) {
+var rest = favAddMatch_[2];
+var fc = rest.match(/(\d+)\s*(?:kcal|cal|大卡|卡)/i);
+var fp = rest.match(/(\d+(?:\.\d+)?)\s*(?:g|克)?\s*(?:蛋|蛋白質)/i);
+var fw = rest.match(/(\d+)\s*(?:ml|cc|水)/i);
+var fname = rest.replace(/(\d+)\s*(?:kcal|cal|大卡|卡)/gi, '')
+.replace(/(\d+(?:\.\d+)?)\s*(?:g|克)?\s*(?:蛋|蛋白質)/gi, '')
+.replace(/(\d+)\s*(?:ml|cc|水)/gi, '').replace(/[,，、|]+/g, ' ').trim() || (isEn ? 'Favorite' : '常用餐點');
+var favItem = { id: Date.now(), dish_name: fname, calories: fc ? Number(fc[1]) : 0,
+protein: fp ? Number(fp[1]) : 0, water: fw ? Number(fw[1]) : 0 };
+if (typeof saveUserFavorite === 'function') saveUserFavorite(userId, favItem, userGistId, githubPat, props);
+return notice_(isEn ? '⭐ Favorite saved' : '⭐ 已加入常用', fname,
+favItem.calories + ' kcal / ' + favItem.protein + 'g', [],
+(isEn ? '⭐ Saved favorite: ' : '⭐ 已加入常用：') + fname + ' ' + favItem.calories + ' kcal 🐼');
+}
+if (text.indexOf('刪除常用') === 0 || text.indexOf('移除常用') === 0) {
+var delFavName = text.replace(/^(?:刪除常用|移除常用)\s*/, '').trim();
+if (!delFavName) {
+var favs4 = (typeof getUserFavorites === 'function') ? getUserFavorites(userId, props, userGistId) : [];
+if (ctx.platform === 'whatsapp' && favs4.length) {
+var dfRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
+isEn ? '🗑️ Tap a favorite to delete:' : '🗑️ 點選要刪除的常用：',
+isEn ? 'Delete' : '刪除常用',
+favs4.slice(0, 10).map(function (f) {
+return { id: '刪除常用 ' + String(f.dish_name || '').slice(0, 40), title: String(f.dish_name || '').slice(0, 24),
+description: (Number(f.calories) || 0) + ' kcal' };
+}), props, ctx.tokens);
+if (dfRes && dfRes.success) { trackSend_(dfRes); return cmdDone_(); }
+}
+return notice_(isEn ? '🗑️ Delete favorite' : '🗑️ 刪除常用', isEn ? 'Send a name' : '請傳餐名', '', [],
+isEn ? '🗑️ Send 刪除常用 <name>' : '🗑️ 傳「刪除常用 餐名」即可刪除');
+}
+if (typeof deleteUserFavorite === 'function') deleteUserFavorite(userId, delFavName, userGistId, githubPat, props);
+return notice_(isEn ? '🗑️ Favorite deleted' : '🗑️ 已刪除常用', delFavName, '', [],
+(isEn ? '🗑️ Deleted favorite: ' : '🗑️ 已刪除常用：') + delFavName + ' 🐼');
+}
+var favMoveMatch_ = text.match(/^(常用置頂|置頂常用|常用上移|常用下移)\s+(.+)$/);
+if (favMoveMatch_) {
+var dir = favMoveMatch_[1].indexOf('上移') >= 0 ? 'up' : (favMoveMatch_[1].indexOf('下移') >= 0 ? 'down' : 'top');
+if (typeof reorderUserFavorites === 'function') reorderUserFavorites(userId, favMoveMatch_[2].trim(), dir, userGistId, githubPat, props);
+return notice_(isEn ? '⭐ Favorites reordered' : '⭐ 常用已排序', favMoveMatch_[2].trim(), '', [],
+(isEn ? '⭐ Reordered: ' : '⭐ 已調整順序：') + favMoveMatch_[2].trim() + ' 🐼');
+}
+// 刪除最後一筆 / 刪除餐名
+if (text === '刪除最後一筆' || text === '刪除上一筆' || text === '復原' || text === '撤銷' || lower === 'undo') {
+var uLogs = cachedTodayLogs_(todayStr_);
+var lastMeal = uLogs[uLogs.length - 1];
+if (!lastMeal) return notice_(isEn ? '🗑️ Delete last' : '🗑️ 刪除最後一筆', isEn ? 'Nothing to delete' : '沒有可刪的', '', [],
+isEn ? '🗑️ No meal today to delete.' : '🗑️ 今天還沒有餐點可刪除。');
+if (typeof deleteMealLog === 'function') deleteMealLog(userId, lastMeal.id || lastMeal.dish_name, userGistId, githubPat, props, todayStr_);
+return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', lastMeal.dish_name || '', '', [],
+(isEn ? '🗑️ Deleted last record: ' : '🗑️ 已刪除最後一筆：') + (lastMeal.dish_name || '') + ' 🐼');
+}
+var delMealMatch_ = text.match(/^(?:刪除|移除)\s+(.+)$/);
+if (delMealMatch_ && text.indexOf('刪除所有') !== 0 && text.indexOf('刪除常用') !== 0) {
+if (typeof deleteMealLog === 'function') deleteMealLog(userId, delMealMatch_[1].trim(), userGistId, githubPat, props, todayStr_);
+return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', delMealMatch_[1].trim(), '', [],
+(isEn ? '🗑️ Deleted: ' : '🗑️ 已刪除：') + delMealMatch_[1].trim() + ' 🐼');
+}
+// 倍數調整（改 1.5倍 / 一半 / 兩倍 / 牛肉麵 2倍）
+var mult_ = null, multName_ = '';
+var multNamed = text.match(/^(?:改|修改|改成)?\s*(.+?)\s*(\d+(?:\.\d+)?)\s*(?:倍|x)$/i);
+if (/^(?:改|修改|改成|吃)?\s*(?:整份)?(一半|半份|0\.5倍)$/.test(text) || lower === 'half') mult_ = 0.5;
+else if (/^(?:改|修改|改成)?\s*(?:整份)?(兩倍|双倍|雙倍|2倍)$/.test(text) || lower === 'double') mult_ = 2;
+else if (multNamed && multNamed[1] && !/^\d+$/.test(multNamed[1].trim())) {
+mult_ = Number(multNamed[2]); multName_ = multNamed[1].trim();
+} else {
+var multOnly = text.match(/^(?:改|修改|改成)?\s*(\d+(?:\.\d+)?)\s*(?:倍|x)$/i);
+if (multOnly) mult_ = Number(multOnly[1]);
+}
+if (mult_ !== null && mult_ > 0 && mult_ <= 10) {
+var mmLogs = cachedTodayLogs_(todayStr_);
+var mmTarget = multName_
+? mmLogs.filter(function (l) { return String(l.dish_name || '').indexOf(multName_) >= 0; })[0]
+: mmLogs[mmLogs.length - 1];
+if (!mmTarget) return notice_(isEn ? '🔢 Portion' : '🔢 份量調整', isEn ? 'No meal found' : '找不到餐點', '', [],
+isEn ? '🔢 No meal to adjust today.' : '🔢 今天沒有可調整的餐點。');
+var baseCal = Number(mmTarget.baseCalories != null ? mmTarget.baseCalories : mmTarget.calories) || 0;
+var upd = { id: mmTarget.id || mmTarget.timestamp, baseDishName: mmTarget.baseDishName || mmTarget.dish_name,
+calories: Math.round(baseCal * mult_),
+protein: Math.round(((Number(mmTarget.baseProtein != null ? mmTarget.baseProtein : mmTarget.protein) || 0) * mult_) * 10) / 10,
+carbs: Math.round(((Number(mmTarget.baseCarbs != null ? mmTarget.baseCarbs : mmTarget.carbs) || 0) * mult_) * 10) / 10,
+fat: Math.round(((Number(mmTarget.baseFat != null ? mmTarget.baseFat : mmTarget.fat) || 0) * mult_) * 10) / 10,
+water: Math.round((Number(mmTarget.baseWater != null ? mmTarget.baseWater : mmTarget.water) || 0) * mult_) };
+var updatedMeal = (typeof updateOrSaveMealLog === 'function')
+? updateOrSaveMealLog(userId, upd, userGistId, githubPat, props) : null;
+return notice_(isEn ? '🔢 Portion adjusted' : '🔢 份量已調整',
+(mmTarget.dish_name || '') + ' ×' + mult_, upd.calories + ' kcal', [],
+(isEn ? '🔢 Adjusted to ' : '🔢 已調整為 ') + mult_ + (isEn ? 'x portion: ' : ' 倍份量：') +
+(mmTarget.dish_name || '') + ' ' + upd.calories + ' kcal 🐼');
+}
+// 改餐點數值（改 熱量 500 / 改 蛋白質 30）
+var editMatch_ = text.match(/^(?:改|修改)\s+(.+)$/);
+if (editMatch_ && /(熱量|蛋白質|碳水|脂肪|kcal|卡)/i.test(editMatch_[1])) {
+var er = editMatch_[1];
+var eUpd = {};
+var eCal = er.match(/(\d+)\s*(?:kcal|cal|大卡|卡)/i) || er.match(/熱量\s*(\d+)/i); if (eCal) eUpd.calories = Number(eCal[1]);
+var ePro = er.match(/蛋白質\s*(\d+(?:\.\d+)?)/i); if (ePro) eUpd.protein = Number(ePro[1]);
+var eCarb = er.match(/碳水\s*(\d+(?:\.\d+)?)/i); if (eCarb) eUpd.carbs = Number(eCarb[1]);
+var eFat = er.match(/脂肪\s*(\d+(?:\.\d+)?)/i); if (eFat) eUpd.fat = Number(eFat[1]);
+if (Object.keys(eUpd).length && typeof updateOrSaveMealLog === 'function') {
+updateOrSaveMealLog(userId, eUpd, userGistId, githubPat, props);
+return notice_(isEn ? '✏️ Meal updated' : '✏️ 餐點已修正',
+Object.keys(eUpd).map(function (k) { return k + ' ' + eUpd[k]; }).join(' · '), '', [],
+isEn ? '✏️ Last meal updated 🐼' : '✏️ 已修正上一餐數值 🐼');
+}
+}
+// 問題回報
+if (text === '回報說明' || text === '回報' || lower === 'feedback') {
+return notice_(isEn ? '🐛 Feedback' : '🐛 問題回報',
+isEn ? 'Tell us what happened' : '告訴我們發生什麼事', '',
+isEn ? ['Example: 回報 protein count seems off', 'Bug reports go to the team directly']
+: ['例如：回報 雞胸肉蛋白質計算有誤差', '回報會直接送到開發團隊'],
+isEn ? '🐛 Send "回報 <your issue>" and we will get it! 🐼' : '🐛 傳「回報 你的問題」就會送到開發團隊！🐼');
+}
+var reportMatch_ = text.match(/^(?:問題回報|bug\s*report|回報|bug|報錯|反饋|意見反饋|功能建議)[\s:：、,]*(.+)$/is);
+if (reportMatch_ && !/(?:吃|餐|喝|熱量|蛋白質)/.test(reportMatch_[1])) {
+var issue = reportMatch_[1].trim();
+if (typeof sendBugReportNotification === 'function') {
+sendBugReportNotification({ userId: userId, userName: ctx.userId, issueDetails: issue,
+userLang: userLang, persona: 'tsundere', userGistId: userGistId, props: props, source: ctx.platform });
+}
+if (typeof notifyAdminViaLine === 'function') {
+try { notifyAdminViaLine({ reporterName: ctx.userId, reporterId: userId, content: issue, userLang: userLang, props: props }); } catch (e) {}
+}
+return notice_(isEn ? '🐛 Report received' : '🐛 已收到回報',
+isEn ? 'Thank you!' : '謝謝你！', '', [issue.slice(0, 80)],
+isEn ? '🐛 Thanks! Your report was sent to the team 🐼' : '🐛 謝謝！回報已送到開發團隊 🐼');
+}
+// 支持贊助 / 後五碼
+if (/^(?:我想要?|我想?|我要?)?(?:贊助|支持|轉帳資訊|請喝咖啡|donate|sponsor|打賞)$/i.test(text)) {
+return notice_(isEn ? '☕ Support Daily Diet' : '☕ 支持 Daily Diet',
+isEn ? 'Fuel the AI coach' : '幫熊貓教練加油', '',
+isEn ? ['Bank code: 822 (CTBC)', 'After transfer, send 後五碼 12345', 'Founding Supporter badge awaits 🎖️']
+: ['銀行代碼：822（中國信託）', '轉帳後傳「後五碼 12345」回報', '可獲得創始支持者徽章 🎖️'],
+(isEn ? '☕ Support info is in the Web App:\n' : '☕ 贊助資訊在 Web App：\n') + PLATFORM_WEB_APP_URL +
+(isEn ? '\nAfter transferring, send "後五碼 12345" here.' : '\n轉帳完成後，在這裡傳「後五碼 12345」回報。'));
+}
+if (/(?:後|末)\s*[4-5四五]\s*碼|已轉帳|已匯款/i.test(text)) {
+var digits = (text.match(/\d{4,6}/) || [''])[0];
+if (!digits) return notice_(isEn ? '🎖️ Supporter' : '🎖️ 創始支持者',
+isEn ? 'Digits missing' : '還缺末五碼', '', [],
+isEn ? '🎖️ Please send your account last 5 digits, e.g. 後五碼 12345' : '🎖️ 請傳帳號末 5 碼，例如「後五碼 12345」');
+if (typeof saveFounderSupporterData === 'function') {
+saveFounderSupporterData(props, { userId: userId, name: ctx.userId,
+note: '用戶回報末碼: ' + digits, isFounder: true }, '系統自動登記 (平台用戶回報)');
+}
+return notice_(isEn ? '🎖️ Thank you!' : '🎖️ 謝謝支持！',
+isEn ? 'Report received' : '已收到回報', '', [],
+isEn ? '🎖️ Transfer report received. Thank you for supporting Daily Diet! 🐼'
+: '🎖️ 已收到轉帳回報，謝謝你支持 Daily Diet！🐼');
+}
+// 刪除所有資料（兩段確認）
+if (text === '刪除所有資料' || text === '清除所有資料' || text === '刪除帳號' || lower === 'delete all data') {
+return notice_(isEn ? '🚨 Delete all data' : '🚨 刪除所有資料',
+isEn ? 'This cannot be undone' : '刪除後無法復原', '',
+isEn ? ['All meals, weight, goals will be erased', 'Send 確認刪除所有資料 to proceed']
+: ['所有餐點、體重、目標將被銷毀', '確定請傳「確認刪除所有資料」'],
+isEn ? '🚨 Are you sure? Send "確認刪除所有資料" to erase everything, or ignore to cancel.'
+: '🚨 確定要刪除全部資料嗎？傳「確認刪除所有資料」執行，忽略即取消。');
+}
+if (text === '確認刪除所有資料') {
+if (typeof purgeAllUserData === 'function') purgeAllUserData(userId, userGistId, githubPat, props);
+return notice_(isEn ? '🚨 Data deleted' : '🚨 資料已刪除',
+isEn ? 'All erased' : '全部銷毀完成', '', [],
+isEn ? '🚨 All your data has been erased. Send 歡迎 to start fresh 🐼'
+: '🚨 你的資料已全部銷毀。傳「歡迎」重新開始 🐼');
 }
 
 return false;
@@ -2455,6 +3050,13 @@ let cleanFoodInput = datePrefix.cleanFoodInput;
 // 指令分派以前不在任何 try/catch 裡：getTodayLogs / getUserGoals 拋出例外時，
 // 整則訊息會直接掉進外層 catch，備援回覆又可能跟著失敗而完全靜默。
 // 現在指令層自己接住例外，立即回一則簡短錯誤訊息給使用者。
+try {
+var welcomedKey = 'PLATFORM_WELCOMED_' + ctx.userId;
+if (!props.getProperty(welcomedKey)) {
+props.setProperty(welcomedKey, new Date().toISOString());
+sendPlatformWelcome_(ctx, props);
+}
+} catch (welcomeErr) { console.warn('⚠️ 雙語歡迎訊息失敗（不影響主流程）:', welcomeErr); }
 try {
 var cmdRes = handlePlatformTextCommand(ctx, cleanFoodInput, props, userGistId, githubPat, geminiApiKey, userLang, isEn, msgCache, dataUserId);
 if (cmdRes !== false) return cmdRes === 1;

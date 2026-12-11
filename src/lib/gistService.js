@@ -182,7 +182,7 @@ export async function uploadToGist(jsonData, explicitGistId = null) {
 
   // 2. 🌟 免 PAT 模式 (生產環境所有一般用戶 / Web App)：透過 GAS 後端安全代行 Gist 同步
   try {
-    const { userId, userName } = typeof getEffectiveIds === 'function' ? getEffectiveIds() : { userId: '', userName: '' };
+    const { userId, userName, idToken } = typeof getEffectiveIds === 'function' ? getEffectiveIds() : { userId: '', userName: '', idToken: null };
     const res = await fetch(GAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -191,6 +191,7 @@ export async function uploadToGist(jsonData, explicitGistId = null) {
         userId: userId || 'web_user',
         userName: userName || 'Web訪客',
         gistId: gistId || '',
+        idToken: idToken || undefined,
         data: payloadToSave
       })
     });
@@ -258,7 +259,11 @@ export async function downloadFromGist(explicitGistId = null) {
 
   // 2. 備援方案：若 GitHub 直連受限，向 GAS 後端請求代拉 Gist
   try {
-    const res = await fetch(`${GAS_URL}?action=restoreFromGist&gistId=${encodeURIComponent(gistId)}`);
+    const ids = typeof getEffectiveIds === 'function' ? getEffectiveIds() : {};
+    const qs = new URLSearchParams({ action: 'restoreFromGist', gistId });
+    if (ids.userId) qs.append('userId', ids.userId);
+    if (ids.idToken) qs.append('idToken', ids.idToken);
+    const res = await fetch(`${GAS_URL}?${qs.toString()}`);
     if (res.ok) {
       const result = await res.json();
       if (result.status === 'ok' && result.data) {
@@ -301,13 +306,14 @@ export async function destroyCloudGist(explicitGistId = null) {
 
   // 2. 透過 GAS 代理後端呼叫 GitHub DELETE 徹底銷毀
   try {
-    const { userId, userName } = typeof getEffectiveIds === 'function' ? getEffectiveIds() : { userId: '', userName: '' };
+    const { userId, userName, idToken } = typeof getEffectiveIds === 'function' ? getEffectiveIds() : { userId: '', userName: '', idToken: null };
     const res = await fetch(GAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
         action: 'deleteGist',
         gistId,
+        idToken: idToken || undefined,
         userId: userId || 'web_user',
         userName: userName || 'Web訪客'
       })

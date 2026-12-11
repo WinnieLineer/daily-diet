@@ -348,10 +348,11 @@ const GoalSettings = ({
       const res = await fetch(GAS_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'generateBindCode', userId: uid })
+        body: JSON.stringify({ action: 'generateBindCode', userId: uid, idToken: liffService.getIDToken() || undefined })
       });
       const data = await res.json();
       if (data && data.status === 'ok' && data.code) setBindCode(data.code);
+      else if (data?.code === 'UNAUTHORIZED' || data?.code === 'FORBIDDEN') { setBindCodeError('登入已過期，正在重新登入 LINE…'); try { liffService.login(); } catch (e) {} }
       else setBindCodeError(data?.message || '產生失敗，請稍後再試');
     } catch (e) {
       setBindCodeError('產生失敗，請稍後再試');

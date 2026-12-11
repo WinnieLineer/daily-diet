@@ -226,9 +226,12 @@ function verifyUserAccess(userId, e, props, postData) {
         const verifyData = JSON.parse(verifyRes.getContentText() || '{}');
         if (verifyData.sub === targetUid) {
           try {
-            cache.put(`VERIFIED_SUB_${tokenHash}`, targetUid, 600); // 快取 10 分鐘
+            // 快取不超過 token 本身效期（exp），避免過期 token 靠快取續命
+            var ttl = 600;
+            if (verifyData.exp) ttl = Math.max(0, Math.min(600, Number(verifyData.exp) - Math.floor(Date.now() / 1000) - 30));
+            if (ttl > 0) cache.put(`VERIFIED_SUB_${tokenHash}`, targetUid, ttl);
           } catch (_) {}
-          return { allowed: true, isVerifiedLine: true, authMethod: 'line_id_token' };
+          return { allowed: true, isVerifiedLine: true, authMethod: 'line_id_token', verifiedUserId: verifyData.sub };
         } else {
           console.warn(`🚨 [IDOR 攔截] ID Token 簽發對象 (${verifyData.sub}) 與目標操作用戶 (${targetUid}) 不一致！`);
           return { allowed: false, code: 'FORBIDDEN', reason: 'LINE ID Token 簽發對象不匹配' };
@@ -1006,9 +1009,13 @@ function doGet(e) {
 
     // 🛡️ BOLA / IDOR 授權防禦：若目標帳號為 LINE 原生用戶 (U 開頭)，統一驗證存取授權 (CWE-639)
     const userProtectedActions = [
-      'getGistId', 'getLogs', 'saveMeal', 'addMeal', 'deleteMeal', 'clearToday', 
-      'addFavorite', 'deleteFavorite', 'reorderFavorites', 'updateGoals', 
-      'updatePersona', 'updateLanguage', 'saveWeight', 'savePoop'
+      'getGistId', 'getLogs', 'saveMeal', 'addMeal', 'deleteMeal', 'clearToday',
+      'addFavorite', 'deleteFavorite', 'reorderFavorites', 'updateGoals',
+      'updatePersona', 'updateLanguage', 'saveWeight', 'savePoop',
+      // 2026-12-11 IDOR 修復：以下端點先前未驗身分，知道 userId 即可操作
+      'generateBindCode', 'restoreFromGist', 'getGistBackup',
+      'getMealRecommendation', 'recommendNextMeal', 'checkFounderStatus', 'getFounderStatus',
+      'backupToGist', 'uploadToGist', 'deleteGist', 'destroyGistBackup'
     ];
     if (userProtectedActions.includes(action) && userId && String(userId).startsWith('U')) {
       const userAuth = verifyUserAccess(userId, e, props);
@@ -2223,6 +2230,39 @@ function doPost(e) {
     }
 
     // 📸 0.7 儲存 Web 用戶餐點照片至私有照片庫 (POST 支援)
+    // 🛡️ IDOR 修復（2026-12-11）：POST 用戶資料端點統一驗身分。
+    // 目標帳號為 LINE 原生用戶（U 開頭）時，必須持有該用戶的 LIFF idToken
+    // （LINE 官方驗證、sub 必須等於 userId）或其私密 Gist 憑證，否則拒絕。
+    // 先前 backupToGist / restoreFromGist / deleteGist 只信任 client 傳入的
+    // userId，知道他人 userId 即可讀寫 / 銷毀其備份。
+    var postUserActions_ = ['backupToGist', 'uploadToGist', 'restoreFromGist', 'getGistBackup',
+      'deleteGist', 'destroyGistBackup', 'generateBindCode'];
+    if (postUserActions_.includes(action)) {
+      var postUid_ = String(data?.userId || e?.parameter?.userId || '');
+      if (postUid_.startsWith('U') && postUid_.length >= 15) {
+        var postAuth_ = verifyUserAccess(postUid_, e, props, data);
+        if (!postAuth_.allowed) {
+          return ContentService.createTextOutput(JSON.stringify({
+            status: 'error', code: postAuth_.code || 'UNAUTHORIZED',
+            message: postAuth_.reason || '未經授權，請自 LINE App 重新開啟登入'
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+    }
+    // generateBindCode POST（Web 設定頁）：與 GET 同一邏輯，身分已於上方驗證
+    if (action === 'generateBindCode') {
+      var bindUid_ = String(data?.userId || e?.parameter?.userId || '');
+      if (!bindUid_ || (typeof isGenericUserId === 'function' && isGenericUserId(bindUid_))) {
+        return ContentService.createTextOutput(JSON.stringify({ status: 'error', code: 'UNAUTHORIZED', message: '請先登入後再產生綁定碼' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      var genBind_ = (typeof generateBindCode_ === 'function') ? generateBindCode_(bindUid_, props) : { error: 'invalid' };
+      return ContentService.createTextOutput(JSON.stringify(
+        genBind_.code ? { status: 'ok', code: genBind_.code, expiresInSec: 600 }
+          : { status: 'error', code: 'RATE_LIMIT', message: '綁定碼產生次數過多，請稍後再試' }
+      )).setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === 'saveWebPhoto' || action === 'uploadWebPhoto') {
       const photoId = data?.photoId || data?.id || e?.parameter?.photoId;
       const base64Data = data?.image || data?.dataUrl || data?.base64 || e?.parameter?.image;
@@ -2450,6 +2490,16 @@ function doPost(e) {
         })).setMimeType(ContentService.MimeType.JSON);
       }
 
+      // 🛡️ IDOR 修復：Web AI 以 LINE 用戶身分寫入紀錄時，必須驗 idToken / Gist 憑證
+      if (webUserId && String(webUserId).startsWith('U') && String(webUserId).length >= 15) {
+        var aiAuth_ = verifyUserAccess(String(webUserId), e, props, data);
+        if (!aiAuth_.allowed) {
+          return ContentService.createTextOutput(JSON.stringify({
+            status: 'error', code: aiAuth_.code || 'UNAUTHORIZED',
+            message: aiAuth_.reason || '未經授權，請自 LINE App 重新開啟登入'
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
       if ((!webUserId || webUserId === 'web_user' || webUserId === 'default_user') && incomingCallerName) {
         webUserId = incomingCallerName;
       }
