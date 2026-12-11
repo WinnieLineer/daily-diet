@@ -125,6 +125,55 @@ export function notifySyncStatus(status) {
   }
 }
 
+// ========================================================
+// 2026-12-11 審計修復 (item 23)：no-cors fire-and-forget 失敗無聲問題
+// GAS exec 端點會 302 轉址且不帶 CORS 標頭，瀏覽器無法用一般 CORS 讀取回應
+// 狀態，故保留 no-cors，但改走此統一 helper：
+// - 傳輸層失敗（網路/DNS/被擋）會被 catch，寫入 localStorage 失敗計數與最後
+//   一次失敗（daily_diet_sync_failures / daily_diet_last_sync_failure），
+// - 同時 dispatch 'app-sync-status' 事件（status: 'sync-failed'，含 label 與
+//   提示文字），UI 監聽後可向使用者顯示「雲端同步失敗，請檢查網路」提示。
+// 注意：no-cors 回應是 opaque，fetch 成功 resolve 只代表請求已送出，無法確認
+// 伺服器端是否真的寫入；因此 log 一律寫「已發出」，不再謊稱「成功」。
+// ========================================================
+export function getLastSyncFailure() {
+  try {
+    const raw = localStorage.getItem('daily_diet_last_sync_failure');
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function recordSyncFailure(label, err) {
+  const detail = {
+    label,
+    message: (err && err.message) || String(err || 'unknown error'),
+    at: new Date().toISOString()
+  };
+  try {
+    const prev = Number(localStorage.getItem('daily_diet_sync_failures') || 0);
+    localStorage.setItem('daily_diet_sync_failures', String(prev + 1));
+    localStorage.setItem('daily_diet_last_sync_failure', JSON.stringify(detail));
+  } catch (e) {}
+  console.warn(`[SyncService] ${label} 同步失敗（已記錄，使用者可於設定頁查看）:`, detail.message);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('app-sync-status', {
+      detail: { status: 'sync-failed', label, hint: '雲端同步失敗，請檢查網路連線，稍後會再嘗試同步。' }
+    }));
+  }
+  return false;
+}
+
+async function fireAndForgetSync(label, url, options = {}) {
+  try {
+    await fetch(url, { mode: 'no-cors', ...options });
+    return true;
+  } catch (err) {
+    return recordSyncFailure(label, err);
+  }
+}
+
 // 🛡️ 餐點同步隊列（防止突發多筆記帳造成 Gist 409 衝突與伺服器過載）
 const mealSyncQueue = [];
 let isProcessingMealQueue = false;
@@ -179,11 +228,9 @@ export async function syncMealToCloud(meal) {
   const params = buildSyncParams('saveMeal', customParams);
 
   const task = async () => {
-    try {
-      await fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' });
-      console.log(`📤 [Web ➔ LINE Sync] 即時同步餐點成功: ${meal.dish_name} (${meal.calories} kcal)${meal.photoId ? ` [ID: ${meal.photoId}]` : ''}`);
-    } catch (err) {
-      console.warn("[Web ➔ LINE Sync] 同步失敗:", err);
+    const ok = await fireAndForgetSync('saveMeal', `${GAS_URL}?${params.toString()}`);
+    if (ok) {
+      console.log(`📤 [Web ➔ LINE Sync] 即時同步餐點已發出: ${meal.dish_name} (${meal.calories} kcal)${meal.photoId ? ` [ID: ${meal.photoId}]` : ''}`);
     }
   };
 
@@ -211,11 +258,8 @@ export async function syncDeleteMealToCloud(targetOrId, optionalDishName) {
     id: String(targetId || dishName)
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 即時同步刪除異常:', e?.message));
-    console.log(`🗑️ [Web ➔ LINE Sync] 即時同步刪除餐點: ${dishName || targetId}`);
-  } catch (err) {}
+  fireAndForgetSync('deleteMeal', `${GAS_URL}?${params.toString()}`);
+  console.log(`🗑️ [Web ➔ LINE Sync] 即時同步刪除餐點已發出: ${dishName || targetId}`);
 }
 
 /**
@@ -234,11 +278,8 @@ function doSyncGoals(goals) {
     fasting_end: String(goals.fasting_end || '20:00')
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 即時同步目標異常:', e?.message));
-    console.log(`🎯 [Web ➔ LINE Sync] 即時同步體態與進食窗口目標: ${goals.calories}卡 / ${goals.protein}g蛋 / 碳水:${goals.carbs || 200}g / 脂肪:${goals.fat || 60}g | 進食窗口:${goals.fasting_start || '12:00'}~${goals.fasting_end || '20:00'} (開啟:${!!goals.fasting_enabled})`);
-  } catch (err) {}
+  fireAndForgetSync('updateGoals', `${GAS_URL}?${params.toString()}`);
+  console.log(`🎯 [Web ➔ LINE Sync] 即時同步體態與進食窗口目標已發出: ${goals.calories}卡 / ${goals.protein}g蛋 / 碳水:${goals.carbs || 200}g / 脂肪:${goals.fat || 60}g | 進食窗口:${goals.fasting_start || '12:00'}~${goals.fasting_end || '20:00'} (開啟:${!!goals.fasting_enabled})`);
 }
 
 const debouncedGoalsSync = debounce(doSyncGoals, 400);
@@ -262,11 +303,8 @@ function doSyncPersona(persona) {
     persona: String(persona || 'tsundere')
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 即時同步性格異常:', e?.message));
-    console.log(`🎭 [Web ➔ LINE Sync] 即時同步教練性格: ${persona}`);
-  } catch (err) {}
+  fireAndForgetSync('updatePersona', `${GAS_URL}?${params.toString()}`);
+  console.log(`🎭 [Web ➔ LINE Sync] 即時同步教練性格已發出: ${persona}`);
 }
 
 const debouncedPersonaSync = debounce(doSyncPersona, 300);
@@ -291,11 +329,8 @@ function doSyncLanguage(lang) {
     lang: validLang
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 即時同步語言異常:', e?.message));
-    console.log(`🌐 [Web ➔ LINE Sync] 即時同步語言設定: ${validLang} (已向 LINE 後端發出選單與回覆語言切換指令)`);
-  } catch (err) {}
+  fireAndForgetSync('updateLanguage', `${GAS_URL}?${params.toString()}`);
+  console.log(`🌐 [Web ➔ LINE Sync] 即時同步語言設定已發出: ${validLang} (已向 LINE 後端發出選單與回覆語言切換指令)`);
 }
 
 const debouncedLanguageSync = debounce(doSyncLanguage, 300);
@@ -323,11 +358,8 @@ export async function syncWeightToCloud(weightLog) {
     timestamp: String(weightLog.timestamp || Date.now())
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 即時同步體重異常:', e?.message));
-    console.log(`⚖️ [Web ➔ LINE Sync] 即時同步體重成功: ${weightLog.weight} kg (${weightLog.date})`);
-  } catch (err) {}
+  fireAndForgetSync('saveWeight', `${GAS_URL}?${params.toString()}`);
+  console.log(`⚖️ [Web ➔ LINE Sync] 即時同步體重已發出: ${weightLog.weight} kg (${weightLog.date})`);
 }
 
 /**
@@ -341,11 +373,8 @@ export async function syncPoopToCloud(poopLog) {
     date: poopLog.date || getLocalDateString()
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 即時同步排便異常:', e?.message));
-    console.log(`💩 [Web ➔ LINE Sync] 即時同步排便打卡成功: ${poopLog.timestamp}`);
-  } catch (err) {}
+  fireAndForgetSync('savePoop', `${GAS_URL}?${params.toString()}`);
+  console.log(`💩 [Web ➔ LINE Sync] 即時同步排便打卡已發出: ${poopLog.timestamp}`);
 }
 
 /**
@@ -360,11 +389,8 @@ export function syncAddFavorite(favItem) {
     wat: String(favItem.water || 0)
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 新增常用異常:', e?.message));
-    console.log(`⭐ [Web ➔ LINE Sync] 新增常用成功: ${favItem.dish_name || favItem.name}`);
-  } catch (err) {}
+  fireAndForgetSync('addFavorite', `${GAS_URL}?${params.toString()}`);
+  console.log(`⭐ [Web ➔ LINE Sync] 新增常用已發出: ${favItem.dish_name || favItem.name}`);
 }
 
 /**
@@ -376,11 +402,8 @@ export function syncDeleteFavorite(favNameOrId) {
     name: String(favNameOrId)
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 刪除常用異常:', e?.message));
-    console.log(`🗑️ [Web ➔ LINE Sync] 刪除常用成功: ${favNameOrId}`);
-  } catch (err) {}
+  fireAndForgetSync('deleteFavorite', `${GAS_URL}?${params.toString()}`);
+  console.log(`🗑️ [Web ➔ LINE Sync] 刪除常用已發出: ${favNameOrId}`);
 }
 
 /**
@@ -392,11 +415,8 @@ export function syncReorderFavorites(orderNames) {
     order: String(orderNames)
   });
 
-  try {
-    fetch(`${GAS_URL}?${params.toString()}`, { mode: 'no-cors' })
-      .catch(e => console.warn('[Web ➔ LINE Sync] 常用排序異常:', e?.message));
-    console.log(`🔀 [Web ➔ LINE Sync] 常用排序同步成功`);
-  } catch (err) {}
+  fireAndForgetSync('reorderFavorites', `${GAS_URL}?${params.toString()}`);
+  console.log(`🔀 [Web ➔ LINE Sync] 常用排序同步已發出`);
 }
 
 /**
@@ -422,14 +442,13 @@ export async function uploadWebPhoto(photoId, thumbnailBase64, dishName = '') {
     });
 
     // 🛡️ GAS POST 請求：使用 text/plain;charset=utf-8 避免觸發 CORS preflight OPTIONS
-    fetch(GAS_URL, {
+    fireAndForgetSync('saveWebPhoto', GAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: payload,
-      mode: 'no-cors'
-    }).catch(err => console.warn('[Web ➔ Cloud Photo] 背景上傳照片異常:', err));
+      body: payload
+    });
 
-    console.log(`📸 [Web ➔ Cloud Photo] Web 餐點照片已推播備份至私有照片庫 (ID: ${photoId})`);
+    console.log(`📸 [Web ➔ Cloud Photo] Web 餐點照片已發出備份至私有照片庫 (ID: ${photoId})`);
   } catch (e) {
     console.warn('[Web ➔ Cloud Photo] 上傳照片失敗:', e);
   }

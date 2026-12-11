@@ -1,17 +1,18 @@
 import { db } from "../db";
 import { getOrCreateClientId } from "./syncService";
 
+// 2026-12-11 審計修復 (item 7)：與 GAS 端 CANONICAL_GEMINI_MODELS 同步的
+// 單一事實來源清單（7 個）。已移除不存在/已棄用：gemini-3.5-flash、
+// gemini-3.7-flash、gemini-2.5-flash。⚠️ gemini-3.1-flash-lite 預定
+// 2027-05-07 退役，2027-04 前務必再查核並替換。
 const GEMINI_MODELS = [
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
-  'gemini-3-flash',
-  'gemini-flash-latest',
+  'gemini-3.1-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash'
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-3-flash',
+  'gemini-2.5-flash-lite'
 ];
 
 const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbxmQC8f0NxOKRAIuLTSTVC-Vinf9lmU0cnb1akR5oKUEYD-3h7XjFV8Zm_LPkv_kdQo/exec';
@@ -97,25 +98,37 @@ async function getApiKey() {
 
 /**
  * Call Gemini REST API with multi-model cascade
+ * 2026-12-11 審計修復 (item 23)：每模型加 AbortController，15 秒超時，
+ * 卡住的模型不再拖垮後面 10 個模型、讓使用者等數分鐘。
  */
+const GEMINI_PER_MODEL_TIMEOUT_MS = 15000;
+
 async function callGeminiDirect(payload, apiKey) {
   let lastError = null;
   for (const model of GEMINI_MODELS) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), GEMINI_PER_MODEL_TIMEOUT_MS);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey 
+          'x-goog-api-key': apiKey
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: controller.signal
       });
 
       if (res.ok) {
         const data = await res.json();
+        // 空回應 / 被攔截（finishReason 非 STOP）視為失敗，換下一個模型。
+        const finishReason = data?.candidates?.[0]?.finishReason || '';
+        const blockReason = data?.promptFeedback?.blockReason || '';
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text) return text;
+        if (text && (!finishReason || finishReason === 'STOP') && !blockReason) return text;
+        console.warn(`[Gemini API] Model ${model} 回傳空/被攔截回應 (finishReason=${finishReason || '-'}, blockReason=${blockReason || '-'})，換下一個模型。`);
+        lastError = new Error(`Gemini ${model} 回傳空/被攔截回應`);
       } else {
         const errText = await res.text();
         console.warn(`[Gemini API] Model ${model} failed (${res.status}):`, errText);
@@ -127,20 +140,62 @@ async function callGeminiDirect(payload, apiKey) {
         }
       }
     } catch (err) {
-      console.warn(`[Gemini API] Model ${model} network error:`, err);
-      lastError = err;
+      if (err && err.name === 'AbortError') {
+        console.warn(`[Gemini API] Model ${model} 超時 (${GEMINI_PER_MODEL_TIMEOUT_MS}ms)，換下一個模型。`);
+        lastError = new Error(`Gemini ${model} timed out after ${GEMINI_PER_MODEL_TIMEOUT_MS}ms`);
+      } else {
+        console.warn(`[Gemini API] Model ${model} network error:`, err);
+        lastError = err;
+      }
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
   throw lastError || new Error("All Gemini models exhausted");
 }
 
-const WEB_AI_SECRET = "DD_WEB_AI_SECURE_KEY_2026";
+// 2026-12-11 審計修復 (item 8)：WEB_AI_SECRET 已從前端 bundle 完全移除。
+// 過去它以明文常數內嵌在公開 JS 裡，人人可見；舊簽章又是可偽造的 base64 截斷。
+// 新流程：GAS 端 mintWebAiToken() 用伺服器才有的 WEB_AI_SECRET 簽發 5 分鐘效期
+// 的 v2 HMAC 權杖，前端呼叫 AI 前先向 GAS 索取（見 fetchWebAiToken /
+// createSignedWebAIPayload）。⚠️ 待辦：gas/07_Webhook.js 需新增
+// `action === 'mintWebAiToken'` 路由回傳 mintWebAiToken() 結果，該路由上線前
+// 未簽章的 Web AI 呼叫會被 GAS 端 fail-closed 拒絕（屬預期行為，見 callGasProxy）。
+export async function fetchWebAiToken() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${GAS_API_URL}?action=mintWebAiToken`, { signal: controller.signal });
+    if (!res.ok) throw new Error(`Mint token HTTP ${res.status}`);
+    const json = await res.json();
+    const issued = json?.data || json;
+    if (!issued || !issued.token || !issued.timestamp || !issued.nonce) {
+      throw new Error('Mint token 回應缺少權杖欄位');
+    }
+    return issued;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * 取得已簽章的 Web AI payload（async）：先向 GAS 索取短效 HMAC 權杖再附加。
+ * 索取失敗時直接拋錯（fail-closed），絕不以無簽章或假簽章呼叫 AI 端點。
+ */
+export async function createSignedWebAIPayload(data) {
+  const base = createWebAIPayload(data);
+  const issued = await fetchWebAiToken();
+  return { ...base, timestamp: issued.timestamp, nonce: issued.nonce, appToken: issued.token };
+}
 
 export function createWebAIPayload(data) {
   const timestamp = Date.now();
   const nonce = Math.random().toString(36).substring(2, 10);
-  const signatureRaw = `DD_AI_${timestamp}_${nonce}_${WEB_AI_SECRET}`;
-  const appToken = btoa(signatureRaw).substring(0, 32);
+  // 注意：此函式僅產生 timestamp/nonce，不再簽章（secret 不在前端）。
+  // 需簽章的呼叫請用 async 的 createSignedWebAIPayload()；直接送出未簽章
+  // payload 會被 GAS 端拒絕（fail-closed）。保留同步簽名是為了相容既有呼叫端，
+  // 那些呼叫端（如推薦彈窗）應盡快改用 createSignedWebAIPayload()。
+  const appToken = '';
 
   let userName = '';
   let userId = '';
@@ -182,15 +237,25 @@ export function createWebAIPayload(data) {
 
 /**
  * Fallback to GAS Server Proxy (which holds master Gemini quota)
+ * 2026-12-11 審計修復 (item 8)：改用 createSignedWebAIPayload()，先向 GAS
+ * 索取短效 HMAC 權杖再呼叫；索取不到權杖時直接拋錯（fail-closed），不送未簽章請求。
  */
 async function callGasProxy(action, data) {
   console.log(`📡 [AI Service] Routing to GAS Backend Proxy for action: ${action}`);
-  const payload = createWebAIPayload(data);
-  const res = await fetch(`${GAS_API_URL}?action=${action}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload)
-  });
+  const payload = await createSignedWebAIPayload(data);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  let res;
+  try {
+    res = await fetch(`${GAS_API_URL}?action=${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (!res.ok) {
     throw new Error(`GAS Proxy failed with status: ${res.status}`);

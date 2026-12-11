@@ -413,10 +413,10 @@ function handleTelegramEvents(data, props, geminiApiKey, githubPat) {
       // 沒有任何內容的事件直接跳過
       if (!ctx.text && !ctx.imageBase64 && !ctx.audioBase64) return;
       // 共用 09 的核心處理（文字指令 / 食物辨識 / 照片 / 語音轉文字）
-      handlePlatformMessage(ctx, props, geminiApiKey, githubPat);
-      // 只有處理完成（回覆已發送）才標記已處理；中途失敗不標記，
-      // Telegram 重試時才能再跑一次，而不是被去重快取吞掉。
-      if (typeof platformEventMarkSeen_ === 'function') platformEventMarkSeen_(ctx.platform, ctx.rawId);
+      // handlePlatformMessage 回傳是否真的把回覆送達；只有送達才標記已處理，
+      // 傳送失敗時不標記，Telegram 重試時才能再跑一次（09 handlePlatformEvents 同款）。
+      var handled = handlePlatformMessage(ctx, props, geminiApiKey, githubPat);
+      if (handled && typeof platformEventMarkSeen_ === 'function') platformEventMarkSeen_(ctx.platform, ctx.rawId);
     } catch (err) {
       console.error('🚨 [Telegram 事件處理失敗] ' + ctx.userId + ':', err);
       try {

@@ -68,21 +68,23 @@ function setMaintainerCredentials(customAccount, customPassword) {
   const props = PropertiesService.getScriptProperties();
   
   // 👉 安全憑證設定：優先使用傳入之參數或保留既有設定，避免明文密碼留存在版本控制中
+  // 2026-12-11 審計修復 (item 7b)：統一只寫 MAINTAINER_PASS（驗證端 07_Webhook.js
+  // 優先讀取此 key）。讀取時仍相容舊的 MAINTAINER_PASSWORD（既有安裝遷移用），
+  // 但不再寫入。⚠️ 請手動到 Script Properties 刪除殘留的 MAINTAINER_PASSWORD。
   const newAccount = customAccount || props.getProperty('MAINTAINER_USER') || 'Winnie';
   const newPassword = customPassword || props.getProperty('MAINTAINER_PASS') || props.getProperty('MAINTAINER_PASSWORD');
-  
+
   if (!newPassword) {
     console.warn('⚠️ 請傳入自訂密碼執行：setMaintainerCredentials("帳號", "密碼")');
     return;
   }
-  
+
   props.setProperty('MAINTAINER_PASS', newPassword);
-  props.setProperty('MAINTAINER_PASSWORD', newPassword);
   props.setProperty('MAINTAINER_USER', newAccount);
-  
+
   console.log('🎉 維護者憑證已成功寫入指令碼屬性！');
   console.log('👤 維護者帳號：', props.getProperty('MAINTAINER_USER'));
-  console.log('🔒 維護者密碼：', (props.getProperty('MAINTAINER_PASS') || props.getProperty('MAINTAINER_PASSWORD')) ? '****** (已成功設定)' : '設定失敗');
+  console.log('🔒 維護者密碼：', props.getProperty('MAINTAINER_PASS') ? '****** (已成功設定)' : '設定失敗');
 }
 
 /**
@@ -117,7 +119,9 @@ function testGeminiConnection(optionalKey) {
   if (!keyToTest) {
     return { success: false, code: 400, message: '未設定 GEMINI_API_KEY' };
   }
-  const testModels = ['gemini-2.5-flash-lite', 'gemini-1.5-flash', 'gemini-2.0-flash'];
+  // 2026-12-11 審計修復 (item 7)：改用經驗證可用的模型（原 gemini-1.5-flash /
+  // gemini-2.0-flash 已棄用）。只測兩個即可：第一個是主力，第二個是備援。
+  const testModels = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   let lastResult = null;
   for (let i = 0; i < testModels.length; i++) {
     const model = testModels[i];

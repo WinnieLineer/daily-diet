@@ -29,7 +29,120 @@ function extractAndParseJson(text) {
   } else if (firstBracket !== -1 && lastBracket > firstBracket) {
     str = str.substring(firstBracket, lastBracket + 1);
   }
-  return JSON.parse(str);
+  // 2026-12-11 審計修復 (item 12)：JSON.parse 加 try/catch，單一錯誤通道。
+  // 解析失敗不拋錯，改回傳 { __parseError: true, __raw: <前 200 字> }，
+  // 由呼叫端決定：照片/Web 拋出含 raw snippet 的明確錯誤，文字回傳熊貓困惑 fallback。
+  try {
+    return JSON.parse(str);
+  } catch (e) {
+    console.warn('⚠️ [AiService] extractAndParseJson 解析失敗:', e && e.message, 'raw:', str.slice(0, 200));
+    return { __parseError: true, __raw: str.slice(0, 200) };
+  }
+}
+
+// ========================================================
+// 🧪 純函式輔助（無 GAS 依賴，可用 node 單元測試，見 scripts/test-ai-service.js）
+// ========================================================
+
+/**
+ * 從 Gemini 錯誤物件的 details 中解析 retryDelay（"3s" / "1200ms" / { retryDelay }）。
+ * @param {Object} [errObj] Gemini error response body
+ * @returns {number|null} 毫秒數，解析不到回傳 null
+ */
+function parseRetryDelayMs(errObj) {
+  try {
+    const details = errObj && errObj.error && errObj.error.details;
+    if (!Array.isArray(details)) return null;
+    for (let i = 0; i < details.length; i++) {
+      const d = details[i];
+      const raw = (d && (d.retryDelay || (d.metadata && d.metadata.retryDelay))) || null;
+      if (typeof raw !== 'string') continue;
+      const m = /^\s*([\d.]+)\s*(ms|s)\s*$/.exec(raw);
+      if (!m) continue;
+      const val = parseFloat(m[1]);
+      return m[2] === 's' ? Math.round(val * 1000) : Math.round(val);
+    }
+  } catch (e) {}
+  return null;
+}
+
+/**
+ * 計算重試退避毫秒數：優先採用伺服器 retryDelay，否則 500ms × 嘗試次數，上限 2 秒。
+ * @param {number} attemptIndex 已失敗次數（0 起算）
+ * @param {number|null} [retryDelayMs] 伺服器建議的等待毫秒數
+ * @returns {number} 0~2000 毫秒
+ */
+function computeBackoffMs(attemptIndex, retryDelayMs) {
+  const MAX_BACKOFF_MS = 2000;
+  if (typeof retryDelayMs === 'number' && retryDelayMs > 0) {
+    return Math.min(Math.round(retryDelayMs), MAX_BACKOFF_MS);
+  }
+  const attempt = Math.max(0, Math.floor(attemptIndex) || 0);
+  return Math.min(500 * (attempt + 1), MAX_BACKOFF_MS);
+}
+
+/**
+ * 驗證 Gemini generateContent 回應是否為可用的成功回應（審計 item 6）。
+ * 200 不等於成功：空 candidates、空文字、finishReason 非 STOP
+ *（SAFETY / MAX_TOKENS / RECITATION / OTHER）或 promptFeedback.blockReason
+ * 都視為失敗，必須換下一個模型重試，絕不可當成功記錄用量。
+ * @param {Object} data 已解析的 Gemini 回應 JSON
+ * @returns {{ok:boolean, text:string, status:string, finishReason:string, blockReason:string}}
+ */
+function validateGeminiResponse(data) {
+  const candidate = data && Array.isArray(data.candidates) ? data.candidates[0] : null;
+  const finishReason = (candidate && candidate.finishReason) || '';
+  const blockReason = (data && data.promptFeedback && data.promptFeedback.blockReason) || '';
+  const text = (candidate && candidate.content && Array.isArray(candidate.content.parts) && candidate.content.parts[0] && candidate.content.parts[0].text) || '';
+  if (blockReason) {
+    return { ok: false, text: '', status: 'BLOCKED', finishReason: finishReason, blockReason: blockReason };
+  }
+  if (!candidate || !text || !String(text).trim()) {
+    return { ok: false, text: '', status: 'EMPTY', finishReason: finishReason, blockReason: blockReason };
+  }
+  if (finishReason && finishReason !== 'STOP') {
+    return { ok: false, text: '', status: 'BLOCKED', finishReason: finishReason, blockReason: blockReason };
+  }
+  return { ok: true, text: text, status: 'OK', finishReason: finishReason, blockReason: blockReason };
+}
+
+/**
+ * 判定解析結果是否為「空餐點」：沒有菜名且全部營養素皆 0/缺失且無 breakdown。
+ * 這類結果來自空白或被攔截的模型回應，絕不可存成 0 卡餐點。
+ * @param {Object} parsed extractAndParseJson 的回傳值
+ * @returns {boolean} true = 空餐點，應視為失敗
+ */
+function isEmptyMealResult(parsed) {
+  if (!parsed || typeof parsed !== 'object' || parsed.__parseError) return true;
+  const hasName = !!(parsed.dish_name && String(parsed.dish_name).trim());
+  const hasBreakdown = Array.isArray(parsed.breakdown) && parsed.breakdown.length > 0;
+  const nums = ['calories', 'protein', 'carbs', 'fat', 'water'].map(function(k) { return Number(parsed[k]) || 0; });
+  const hasNutrition = nums.some(function(n) { return n > 0; });
+  return !hasName && !hasBreakdown && !hasNutrition;
+}
+
+/**
+ * 判定是否為致命的身分驗證錯誤（大小寫不敏感，關鍵字已擴充，審計 item 13）。
+ * 涵蓋 API_KEY_INVALID、PERMISSION_DENIED、帳單/服務未啟用、服務帳號刪除等。
+ * @param {number} statusCode HTTP 狀態碼
+ * @param {string} errSnippet 錯誤訊息片段
+ * @param {Object} [errObj] Gemini error response body
+ * @returns {boolean}
+ */
+function isAuthFatalError(statusCode, errSnippet, errObj) {
+  const status = (errObj && errObj.error && errObj.error.status) || '';
+  if (status === 'UNAUTHENTICATED' || status === 'PERMISSION_DENIED') return true;
+  if (statusCode === 401) return true;
+  if (statusCode !== 403 && statusCode !== 400) return false;
+  const text = String(errSnippet || '').toLowerCase();
+  const keywords = [
+    'api key', 'api_key_invalid', 'api-key-invalid', 'api_key_expired',
+    'invalid api key', 'permission_denied', 'permission denied',
+    'service account', 'deleted or disabled', 'unauthenticated',
+    'billing', 'api not enabled', 'api_not_enabled', 'service not enabled',
+    'service disabled', 'not enabled'
+  ];
+  return keywords.some(function(k) { return text.indexOf(k) !== -1; });
 }
 
 // ========================================================
@@ -305,6 +418,11 @@ function getCandidateGeminiApiKeys(providedApiKey, props) {
  *    最壞情況約為 1 次卡住的呼叫 (60 秒) + 預算內的其他嘗試。
  * 6. 🔑 金鑰輪替只用於 429 配額用盡或 401/403 授權失效；其他錯誤 (404 模型不存在、
  *    500 等) 不會換金鑰重試全部模型，因為換金鑰也解決不了這類問題。
+ * 7. 2026-12-11 審計修復：HTTP 200 先經 validateGeminiResponse 驗證（空回應 /
+ *    finishReason 非 STOP / blockReason 皆算失敗換模型）；429/503/5xx 以
+ *    computeBackoffMs 退避（500ms×次數，上限 2s，優先 retryDelay，計入總預算）；
+ *    模型無關的 400（INVALID_ARGUMENT / payload / MIME / 過大）試 1 個即 fast-fail；
+ *    無金鑰回傳 { success: false } 不拋錯；今日已耗盡模型直接剔除（有健康模型時）。
  * @param {Object} options
  * @param {number} [options.timeBudgetMs] 本次 cascade 的總耗時上限 (毫秒)，預設 20000
  * @returns {Object}
@@ -327,16 +445,41 @@ function callGeminiRequestCascade(options) {
 
   const candidateKeys = getCandidateGeminiApiKeys(apiKey, props);
   if (candidateKeys.length === 0) {
-    throw new Error('GEMINI_API_KEY 尚未設定！請至系統維護者後台或 Google AI Studio 配置有效金鑰。');
+    // 2026-12-11 審計修復 (item 12)：無金鑰不再 throw，統一回傳 { success: false }，
+    // 與其他失敗路徑同一錯誤通道，呼叫端一律用 !callRes.success 處理。
+    console.error('🚨 [Gemini Cascade] GEMINI_API_KEY 尚未設定，無法呼叫。');
+    return {
+      success: false,
+      failedAttempts: [],
+      consolidatedError: 'GEMINI_API_KEY 尚未設定！請至系統維護者後台或 Google AI Studio 配置有效金鑰。',
+      isAuthFatal: false,
+      code: 'NO_API_KEY',
+      timeBudgetExceeded: false,
+      elapsedMs: Date.now() - cascadeStartTime
+    };
   }
 
-  const dynamicModels = (typeof getDynamicModelOrder === 'function')
+  // 動態排序（02_Database.js 的 getDynamicModelOrder）後，再把今日已熔斷的模型
+  // 直接剔除（審計 item 10/13）：只要還有健康模型，就不浪費嘗試在已耗盡的模型上；
+  // 全部模型都耗盡時才把牠們放回末端當最後保底。02 檔案屬他軌，改動在此完成。
+  let dynamicModels = (typeof getDynamicModelOrder === 'function')
     ? getDynamicModelOrder(models, props)
-    : models;
+    : models.slice();
+  try {
+    if (typeof getTodayExhaustedModels === 'function') {
+      const exhaustedMap = getTodayExhaustedModels(props) || {};
+      const healthy = dynamicModels.filter(function(m) { return !exhaustedMap[m]; });
+      if (healthy.length > 0 && healthy.length < dynamicModels.length) {
+        console.warn(`♻️ [Gemini Cascade] 今日已耗盡模型直接剔除 (${dynamicModels.length - healthy.length} 個)：${dynamicModels.filter(function(m) { return exhaustedMap[m]; }).join(', ')}，僅用健康模型。`);
+        dynamicModels = healthy;
+      }
+    }
+  } catch (e) {}
 
   const failedAttempts = [];
   let lastFatalAuthSnippet = '';
   let timeBudgetExceeded = false;
+  let fatalPayloadError = null; // 模型無關的 400（payload/MIME/大小）：試 1 個就夠，立即停
 
   for (let k = 0; k < candidateKeys.length; k++) {
     const currentKey = candidateKeys[k];
@@ -346,6 +489,7 @@ function callGeminiRequestCascade(options) {
 
     for (let m = 0; m < dynamicModels.length; m++) {
       if (keyAuthFailed) break;
+      if (fatalPayloadError) break;
       if (isBudgetExceeded()) {
         timeBudgetExceeded = true;
         console.warn(`⏱️ [Gemini Cascade] ${operationName} 已達總時限 ${budgetMs}ms，停止重試 (已試 ${failedAttempts.length} 次)。`);
@@ -367,8 +511,31 @@ function callGeminiRequestCascade(options) {
         if (statusCode === 200) {
           const content = res.getContentText();
           const data = JSON.parse(content);
-          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          
+          // 2026-12-11 審計修復 (item 6)：200 不等於成功。空 candidates / 空文字 /
+          // finishReason 非 STOP（SAFETY / MAX_TOKENS / RECITATION）/
+          // promptFeedback.blockReason 都視為失敗，換下一個模型，絕不記錄成功用量。
+          const validation = (typeof validateGeminiResponse === 'function')
+            ? validateGeminiResponse(data)
+            : { ok: !!(data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text), text: (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text) || '', status: 'EMPTY', finishReason: (data && data.candidates && data.candidates[0] && data.candidates[0].finishReason) || '', blockReason: (data && data.promptFeedback && data.promptFeedback.blockReason) || '' };
+          if (!validation.ok) {
+            const reason = validation.blockReason
+              ? `BLOCKED blockReason=${validation.blockReason} finishReason=${validation.finishReason || '-'}`
+              : `EMPTY finishReason=${validation.finishReason || '-'}`;
+            console.warn(`⚠️ [Gemini Cascade] ${operationName} 模型 ${model} 回傳 ${validation.status}（${reason}），換下一個模型重試。`);
+            failedAttempts.push({ model: model, status: validation.status, error: reason.slice(0, 150), key: maskedKey });
+            const cUserId = (callerInfo && callerInfo.userId) || userId || 'system';
+            if (typeof handleAiModelFailure === 'function') {
+              handleAiModelFailure(model, 200, reason, data, props, cUserId);
+            }
+            if (isBudgetExceeded()) {
+              timeBudgetExceeded = true;
+              console.warn(`⏱️ [Gemini Cascade] ${operationName} 已達總時限 ${budgetMs}ms，停止重試 (已試 ${failedAttempts.length} 次)。`);
+              break;
+            }
+            continue;
+          }
+          const rawText = validation.text;
+
           if (typeof recordAiUsageSuccess === 'function') {
             recordAiUsageSuccess(model, props, callerInfo || { userId: userId, operation: operationName, failedAttempts: failedAttempts });
           } else if (typeof recordAiUsage === 'function') {
@@ -378,10 +545,10 @@ function callGeminiRequestCascade(options) {
           if (failedAttempts.length > 0 && typeof recordSystemLog === 'function') {
             const retryChain = failedAttempts.map(function(a) { return `${a.model} (${a.status})`; }).join(' ➔ ');
             recordSystemLog(
-              '模型降級容錯', 
-              userId, 
-              `${operationName} 容錯復原 (共重試 ${failedAttempts.length} 次)`, 
-              `前序失敗: ${retryChain}`, 
+              '模型降級容錯',
+              userId,
+              `${operationName} 容錯復原 (共重試 ${failedAttempts.length} 次)`,
+              `前序失敗: ${retryChain}`,
               `最後成功模型: [${model}] (金鑰: ${maskedKey})`
             );
           }
@@ -411,10 +578,32 @@ function callGeminiRequestCascade(options) {
 
         // 429 = 配額用盡：記下來，稍後可輪替金鑰；其他狀態碼換金鑰也沒用
         if (statusCode === 429) keyHadQuotaFailure = true;
+        // 2026-12-11：isRateLimitOrQuotaError（02_Database.js）也可能從錯誤內文
+        // 判定配額耗盡（例如 400 夾帶 RESOURCE_EXHAUSTED），同樣觸發金鑰輪替。
+        if (typeof isRateLimitOrQuotaError === 'function' && isRateLimitOrQuotaError(statusCode, errSnippet, errObj)) {
+          keyHadQuotaFailure = true;
+        }
 
-        // 偵測是否為致命的身分驗證/服務帳號刪除錯誤
-        const isAuthFatal = (statusCode === 401) || 
-          (statusCode === 403 && (errSnippet.includes('API key') || errSnippet.includes('service account') || errSnippet.includes('deleted or disabled')));
+        // 2026-12-11 審計修復 (item 13)：模型無關的 400（INVALID_ARGUMENT、payload
+        // 過大、不支援的 MIME/音訊格式、壞 prompt）換模型/換金鑰也一樣錯，
+        // 試 1 個模型就 fast-fail，不燒掉 6 個模型與 20 秒預算。
+        const errStatus = (errObj && errObj.error && errObj.error.status) || '';
+        const errTextLower = String(errSnippet || '').toLowerCase();
+        const isPayload400 = statusCode === 400 && (
+          errStatus === 'INVALID_ARGUMENT' ||
+          ['invalid_argument', 'mime', 'unsupported', 'too large', 'payload', 'invalid image', 'invalid audio', 'exceeds', 'too big', 'size limit'].some(function(kw) { return errTextLower.indexOf(kw) !== -1; })
+        );
+        if (isPayload400) {
+          fatalPayloadError = `[${model}] HTTP 400 ${errStatus || ''}: ${errSnippet.slice(0, 120)}`;
+          console.warn(`⛔ [Gemini Cascade] ${operationName} 模型無關的 400 錯誤，立即停止重試：${fatalPayloadError}`);
+          break;
+        }
+
+        // 偵測是否為致命的身分驗證/服務帳號刪除錯誤（大小寫不敏感、關鍵字已擴充）
+        const isAuthFatal = (typeof isAuthFatalError === 'function')
+          ? isAuthFatalError(statusCode, errSnippet, errObj)
+          : ((statusCode === 401) ||
+            (statusCode === 403 && (errSnippet.includes('API key') || errSnippet.includes('service account') || errSnippet.includes('deleted or disabled'))));
 
         if (isAuthFatal) {
           keyAuthFailed = true;
@@ -430,6 +619,21 @@ function callGeminiRequestCascade(options) {
           recordAiUsageAttempt(model, false, props);
         }
 
+        // 2026-12-11 審計修復 (item 10)：429 / 503 / 5xx 才退避重試，500ms × 嘗試次數
+        //（上限 2 秒），優先採用錯誤 details 裡的 retryDelay；等待時間計入 20 秒總預算。
+        if (statusCode === 429 || statusCode === 503 || statusCode >= 500) {
+          const retryDelayMs = (typeof parseRetryDelayMs === 'function') ? parseRetryDelayMs(errObj) : null;
+          const backoffMs = (typeof computeBackoffMs === 'function') ? computeBackoffMs(failedAttempts.length - 1, retryDelayMs) : 500;
+          if (backoffMs > 0) {
+            Utilities.sleep(backoffMs);
+            if (isBudgetExceeded()) {
+              timeBudgetExceeded = true;
+              console.warn(`⏱️ [Gemini Cascade] ${operationName} 退避等待後已達總時限 ${budgetMs}ms，停止重試 (已試 ${failedAttempts.length} 次)。`);
+              break;
+            }
+          }
+        }
+
         // 本次嘗試失敗後已超總時限：不再試下一個模型/金鑰
         if (isBudgetExceeded()) {
           timeBudgetExceeded = true;
@@ -440,6 +644,17 @@ function callGeminiRequestCascade(options) {
       } catch (err) {
         const errMsg = err.message || '未知網路異常';
         failedAttempts.push({ model: model, status: 'EXC', error: errMsg.slice(0, 150), key: maskedKey });
+        // 2026-12-11 審計修復 (item 13)：例外分支也要檢查錯誤內容是否為配額/授權問題，
+        // 否則金鑰輪替旗標永遠不會被設定。配額類例外 → 下一把金鑰；授權類 → 廢棄此金鑰。
+        if (typeof isRateLimitOrQuotaError === 'function' && isRateLimitOrQuotaError(0, errMsg, null)) {
+          keyHadQuotaFailure = true;
+        }
+        if (typeof isAuthFatalError === 'function' && isAuthFatalError(0, errMsg, null)) {
+          keyAuthFailed = true;
+          lastFatalAuthSnippet = errMsg;
+          console.warn(`🚨 [Gemini Auth EXC] 金鑰 ${maskedKey} 授權失敗: ${errMsg}。立即廢棄此金鑰！`);
+          break;
+        }
         const cUserId = (callerInfo && callerInfo.userId) || userId || 'system';
         if (typeof handleAiModelFailure === 'function') {
           handleAiModelFailure(model, 0, errMsg, null, props, cUserId);
@@ -455,16 +670,19 @@ function callGeminiRequestCascade(options) {
     }
 
     if (timeBudgetExceeded) break;
+    if (fatalPayloadError) break;
     // 金鑰輪替只用於 429 配額用盡或 401/403 授權失效；其他錯誤換金鑰重試全部模型也沒用，直接結束
     if (!keyAuthFailed && !keyHadQuotaFailure) break;
   }
 
   // 全部金鑰與模型皆嘗試耗盡 (或總時限已到)
-  const consolidatedError = failedAttempts.map(function(a) { 
-    return `[${a.model} (${a.key || 'key'}): ${a.status || 'ERR'}] ${a.error}`; 
+  const consolidatedError = failedAttempts.map(function(a) {
+    return `[${a.model} (${a.key || 'key'}): ${a.status || 'ERR'}] ${a.error}`;
   }).join(' ➔ ');
 
-  const finalMsg = lastFatalAuthSnippet
+  const finalMsg = fatalPayloadError
+    ? `Gemini 請求內容錯誤（換模型/金鑰也無法解決，已立即停止）：${fatalPayloadError} ➔ [嘗試紀錄: ${consolidatedError}]`
+    : lastFatalAuthSnippet
     ? `Gemini API 金鑰失效或綁定之 Google 服務帳戶已遭刪除/停用 (${lastFatalAuthSnippet.slice(0, 120)}) ➔ [嘗試紀錄: ${consolidatedError}]`
     : (timeBudgetExceeded
       ? `Gemini 呼叫已達總時限 ${budgetMs}ms 而停止 (已試 ${failedAttempts.length} 次) ➔ [嘗試紀錄: ${consolidatedError}]`
@@ -485,13 +703,13 @@ function callGeminiRequestCascade(options) {
 // ========================================================
 
 function analyzeMealWithGemini(base64Image, apiKey, userId, props, userGistId, pat, timeBudgetMs) {
-  const baseModels = (typeof VISION_GEMINI_MODELS !== 'undefined' && VISION_GEMINI_MODELS.length) 
-    ? VISION_GEMINI_MODELS 
-    : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
-  const models = (typeof getDynamicModelOrder === 'function') 
-    ? getDynamicModelOrder(baseModels, props) 
-    : baseModels;
-
+  // 2026-12-11 審計修復 (item 7)：fallback 改用 canonical 單一來源清單，
+  // 不再手寫含已棄用名稱的陣列。
+  const baseModels = (typeof VISION_GEMINI_MODELS !== 'undefined' && VISION_GEMINI_MODELS.length)
+    ? VISION_GEMINI_MODELS
+    : (typeof CANONICAL_GEMINI_MODELS !== 'undefined' ? CANONICAL_GEMINI_MODELS : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite']);
+  // 2026-12-11 審計修復 (item 7a)：此處不再預先算 getDynamicModelOrder，
+  // callGeminiRequestCascade 內部會排序一次（並剔除已耗盡模型），避免重複排序。
   const userPersona = getUserPersona(userId, props, userGistId, pat);
   const userLang = getUserLanguage(userId, props, userGistId, pat);
   const isEn = userLang === 'en';
@@ -640,6 +858,14 @@ ${schemaBlock}`;
   }
 
   const parsed = extractAndParseJson(callRes.rawText);
+  // 2026-12-11 審計修復 (item 12/6)：JSON 解析失敗或空餐點（無菜名且營養全 0）
+  // 都視為失敗並拋出明確錯誤，絕不存成「美味餐點」0 卡餐點。
+  if (parsed && parsed.__parseError) {
+    throw new Error(`Gemini 照片辨識回傳無法解析的 JSON（raw 前 200 字）：${parsed.__raw || ''}`);
+  }
+  if (typeof isEmptyMealResult === 'function' && isEmptyMealResult(parsed)) {
+    throw new Error('Gemini 照片辨識回傳空白或遭攔截（無菜名且營養全為 0），請重拍或重試。');
+  }
   const dishName = parsed.dish_name || (isEn ? "Delicious Meal" : "美味餐點");
   const balanced = sanitizeAndBalanceNutrition(parsed, dishName);
   const cal = balanced.calories;
@@ -682,12 +908,10 @@ ${schemaBlock}`;
 // ========================================================
 
 function parseTextWithGemini(text, apiKey, userId, props, userGistId, pat, timeBudgetMs) {
-  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length) 
-    ? TEXT_GEMINI_MODELS 
-    : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
-  const models = (typeof getDynamicModelOrder === 'function') 
-    ? getDynamicModelOrder(baseModels, props) 
-    : baseModels;
+  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length)
+    ? TEXT_GEMINI_MODELS
+    : (typeof CANONICAL_GEMINI_MODELS !== 'undefined' ? CANONICAL_GEMINI_MODELS : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite']);
+  // 2026-12-11 審計修復 (item 7a)：刪除未使用的 models 變數，排序由 cascade 內部做一次。
 
   const userPersona = getUserPersona(userId, props, userGistId, pat);
   const userLang = getUserLanguage(userId, props, userGistId, pat);
@@ -856,6 +1080,21 @@ Do NOT wrap in markdown backticks.`;
   }
 
   const parsed = extractAndParseJson(callRes.rawText);
+  // 2026-12-11 審計修復 (item 12/6)：JSON 解析失敗，或 is_food 為 undefined
+  // 且內容為空（空回應被誤判為食物、存成 0 卡餐點的根源），一律回傳熊貓困惑 fallback。
+  const confusedReply = isEn
+    ? "Panda Coach is having a bit of hiccups 🐼 Please try again in a moment, or send a meal photo!"
+    : "熊貓教練剛剛稍微恍神了一下 🐼 請再跟我說一次你吃了什麼，或者直接傳送食物照片給我！";
+  if (!parsed || parsed.__parseError || (parsed.is_food === undefined && (typeof isEmptyMealResult === 'function' ? isEmptyMealResult(parsed) : true))) {
+    console.warn('⚠️ [AiService] 文字記餐解析失敗或空回應，回傳熊貓困惑 fallback。raw:', (parsed && parsed.__raw) || callRes.rawText.slice(0, 200));
+    return {
+      is_food: false,
+      reply: confusedReply,
+      model_used: callRes.model_used,
+      key_used: callRes.key_used,
+      failed_attempts: callRes.failedAttempts
+    };
+  }
 
   if (parsed.is_food === false) {
     let defaultReply = '';
@@ -929,12 +1168,10 @@ Do NOT wrap in markdown backticks.`;
 // ========================================================
 
 function handleGoalSettingWithAI(replyToken, userId, userText, userGistId, pat, props, liffId, channelAccessToken, apiKey, lang) {
-  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length) 
-    ? TEXT_GEMINI_MODELS 
-    : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
-  const models = (typeof getDynamicModelOrder === 'function') 
-    ? getDynamicModelOrder(baseModels, props) 
-    : baseModels;
+  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length)
+    ? TEXT_GEMINI_MODELS
+    : (typeof CANONICAL_GEMINI_MODELS !== 'undefined' ? CANONICAL_GEMINI_MODELS : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite']);
+  // 2026-12-11 審計修復 (item 7a)：刪除未使用的 models 變數，排序由 cascade 內部做一次。
 
   const userLang = lang || getUserLanguage(userId, props, userGistId, pat);
   const isEn = userLang === 'en';
@@ -1085,6 +1322,10 @@ Do NOT wrap in markdown backticks.`
 
   try {
     const parsed = extractAndParseJson(callRes.rawText);
+    // 2026-12-11 審計修復 (item 12)：解析失敗時拋入下方既有 catch，走 fallback 提示訊息。
+    if (parsed && parsed.__parseError) {
+      throw new Error(`AI 目標解析失敗（JSON 無效，raw 前 200 字）：${parsed.__raw || ''}`);
+    }
     const calories = Number(parsed.calories) || DEFAULT_CALORIE_GOAL;
     const protein = Number(parsed.protein) || DEFAULT_PROTEIN_GOAL;
     const water = Number(parsed.water) || DEFAULT_WATER_GOAL;
@@ -1133,13 +1374,11 @@ Do NOT wrap in markdown backticks.`
 // 🌐 Web App 跨端 AI 代理 (Full Nutrition Recognition)
 // ========================================================
 
-function analyzeMealWithGeminiFull(base64Image, apiKey, context, language, callerInfo) {
-  const baseModels = (typeof VISION_GEMINI_MODELS !== 'undefined' && VISION_GEMINI_MODELS.length) 
-    ? VISION_GEMINI_MODELS 
-    : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
-  const models = (typeof getDynamicModelOrder === 'function') 
-    ? getDynamicModelOrder(baseModels) 
-    : baseModels;
+function analyzeMealWithGeminiFull(base64Image, apiKey, context, language, callerInfo, props) {
+  const baseModels = (typeof VISION_GEMINI_MODELS !== 'undefined' && VISION_GEMINI_MODELS.length)
+    ? VISION_GEMINI_MODELS
+    : (typeof CANONICAL_GEMINI_MODELS !== 'undefined' ? CANONICAL_GEMINI_MODELS : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite']);
+  // 2026-12-11 審計修復 (item 7a)：刪除未使用的 models 變數（原先還漏傳 props），排序由 cascade 內部做一次。
 
   const langDisplay = language === 'en' ? 'English' : 'Traditional Chinese';
   const prompt = `Analyze this food image. Return STRICTLY a raw JSON object with keys:
@@ -1173,6 +1412,7 @@ No markdown backticks.`;
   const callRes = callGeminiRequestCascade({
     models: baseModels,
     apiKey: apiKey,
+    props: props,
     payload: payload,
     operationName: 'Web照片辨識',
     callerInfo: callerInfo
@@ -1183,12 +1423,19 @@ No markdown backticks.`;
     callerPayload.operation = callerPayload.operation || 'Web照片辨識';
     callerPayload.failedAttempts = callRes.failedAttempts;
     if (typeof recordAiUsageConsolidatedFailure === 'function') {
-      recordAiUsageConsolidatedFailure(baseModels, null, callRes.consolidatedError, callerPayload);
+      recordAiUsageConsolidatedFailure(baseModels, props, callRes.consolidatedError, callerPayload);
     }
     throw new Error(`Gemini Vision analysis failed: ${callRes.consolidatedError}`);
   }
 
   const parsedObj = extractAndParseJson(callRes.rawText);
+  // 2026-12-11 審計修復 (item 12/6)：解析失敗或空餐點皆拋出含 raw snippet 的明確錯誤，絕不存 0 卡餐點。
+  if (parsedObj && parsedObj.__parseError) {
+    throw new Error(`Gemini Vision analysis returned unparsable JSON (raw): ${parsedObj.__raw || ''}`);
+  }
+  if (typeof isEmptyMealResult === 'function' && isEmptyMealResult(parsedObj)) {
+    throw new Error('Gemini Vision analysis returned an empty/blocked response (no dish name and all nutrients zero).');
+  }
   const balanced = sanitizeAndBalanceNutrition(parsedObj, parsedObj.dish_name);
   parsedObj.calories = balanced.calories;
   parsedObj.protein = balanced.protein;
@@ -1201,10 +1448,10 @@ No markdown backticks.`;
   return parsedObj;
 }
 
-function parseTextWithGeminiFull(text, apiKey, context, language, callerInfo) {
-  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length) 
-    ? TEXT_GEMINI_MODELS 
-    : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+function parseTextWithGeminiFull(text, apiKey, context, language, callerInfo, props) {
+  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length)
+    ? TEXT_GEMINI_MODELS
+    : (typeof CANONICAL_GEMINI_MODELS !== 'undefined' ? CANONICAL_GEMINI_MODELS : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite']);
 
   const safeText = String(text || '').slice(0, 500).replace(/[<>{}]/g, ' ');
   const langDisplay = language === 'en' ? 'English' : 'Traditional Chinese';
@@ -1236,6 +1483,7 @@ No markdown backticks.`;
   const callRes = callGeminiRequestCascade({
     models: baseModels,
     apiKey: apiKey,
+    props: props,
     payload: payload,
     operationName: 'Web文字辨識',
     callerInfo: callerInfo
@@ -1246,12 +1494,19 @@ No markdown backticks.`;
     callerPayload.operation = callerPayload.operation || 'Web文字辨識';
     callerPayload.failedAttempts = callRes.failedAttempts;
     if (typeof recordAiUsageConsolidatedFailure === 'function') {
-      recordAiUsageConsolidatedFailure(baseModels, null, callRes.consolidatedError, callerPayload);
+      recordAiUsageConsolidatedFailure(baseModels, props, callRes.consolidatedError, callerPayload);
     }
     throw new Error(`Gemini Text analysis failed: ${callRes.consolidatedError}`);
   }
 
   const parsedObj = extractAndParseJson(callRes.rawText);
+  // 2026-12-11 審計修復 (item 12/6)：解析失敗或空餐點皆拋出含 raw snippet 的明確錯誤，絕不存 0 卡餐點。
+  if (parsedObj && parsedObj.__parseError) {
+    throw new Error(`Gemini Text analysis returned unparsable JSON (raw): ${parsedObj.__raw || ''}`);
+  }
+  if (typeof isEmptyMealResult === 'function' && isEmptyMealResult(parsedObj)) {
+    throw new Error('Gemini Text analysis returned an empty/blocked response (no dish name and all nutrients zero).');
+  }
   const balanced = sanitizeAndBalanceNutrition(parsedObj, parsedObj.dish_name);
   parsedObj.calories = balanced.calories;
   parsedObj.protein = balanced.protein;
@@ -1264,10 +1519,10 @@ No markdown backticks.`;
   return parsedObj;
 }
 
-function generateGeminiText(prompt, apiKey) {
-  const baseModels = (typeof ADVICE_GEMINI_MODELS !== 'undefined' && ADVICE_GEMINI_MODELS.length) 
-    ? ADVICE_GEMINI_MODELS 
-    : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+function generateGeminiText(prompt, apiKey, props) {
+  const baseModels = (typeof ADVICE_GEMINI_MODELS !== 'undefined' && ADVICE_GEMINI_MODELS.length)
+    ? ADVICE_GEMINI_MODELS
+    : (typeof CANONICAL_GEMINI_MODELS !== 'undefined' ? CANONICAL_GEMINI_MODELS : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite']);
 
   const payload = {
     contents: [{ parts: [{ text: prompt }] }],
@@ -1277,13 +1532,14 @@ function generateGeminiText(prompt, apiKey) {
   const callRes = callGeminiRequestCascade({
     models: baseModels,
     apiKey: apiKey,
+    props: props,
     payload: payload,
     operationName: 'Web教練諮詢'
   });
 
   if (!callRes.success) {
     if (typeof recordAiUsageConsolidatedFailure === 'function') {
-      recordAiUsageConsolidatedFailure(baseModels, null, callRes.consolidatedError, { operation: 'Web教練諮詢', failedAttempts: callRes.failedAttempts });
+      recordAiUsageConsolidatedFailure(baseModels, props, callRes.consolidatedError, { operation: 'Web教練諮詢', failedAttempts: callRes.failedAttempts });
     }
     return '繼續保持健康飲控節奏喔！🐼✨';
   }
@@ -1295,10 +1551,10 @@ function generateGeminiText(prompt, apiKey) {
 // 🎙️ Gemini 多模態語音轉文字 (Audio to Text)
 // ========================================================
 
-function transcribeAudioWithGemini(base64Audio, mimeType, apiKey) {
+function transcribeAudioWithGemini(base64Audio, mimeType, apiKey, props) {
   const baseModels = (typeof AUDIO_GEMINI_MODELS !== 'undefined' && AUDIO_GEMINI_MODELS.length)
     ? AUDIO_GEMINI_MODELS
-    : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-transcribe', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+    : ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite'];
 
   let cleanMimeType = mimeType || 'audio/mp4';
   if (cleanMimeType.includes('m4a') || cleanMimeType.includes('octet-stream')) {
@@ -1336,13 +1592,14 @@ CRITICAL RULES:
   const callRes = callGeminiRequestCascade({
     models: baseModels,
     apiKey: apiKey,
+    props: props,
     payload: payload,
     operationName: '語音辨識'
   });
 
   if (!callRes.success) {
     if (typeof recordAiUsageConsolidatedFailure === 'function') {
-      recordAiUsageConsolidatedFailure(baseModels, null, callRes.consolidatedError, { operation: '語音辨識', failedAttempts: callRes.failedAttempts });
+      recordAiUsageConsolidatedFailure(baseModels, props, callRes.consolidatedError, { operation: '語音辨識', failedAttempts: callRes.failedAttempts });
     }
     throw new Error(`Gemini Audio transcription failed: ${callRes.consolidatedError}`);
   }
@@ -1354,9 +1611,41 @@ CRITICAL RULES:
 // 🛡️ Web App 安全簽章校驗
 // ========================================================
 
+/**
+ * 🎫 簽發 Web AI 短效 HMAC 權杖（供前端呼叫 GAS AI 前先行取得，效期 5 分鐘）。
+ * 2026-12-11 審計修復 (item 8)：舊簽章是 base64("DD_AI_<ts>_<nonce>_<secret>") 截斷
+ * 前 32 字元——截斷處根本還沒包含 secret，任何人都能偽造。改為 HMAC-SHA256，
+ * 權杖格式：v2.<timestamp>.<nonce>.<base64url(HMAC_SHA256("DD_AI_V2_<ts>_<nonce>", secret))>。
+ * ⚠️ 後續待辦（本軌無法改 gas/07_Webhook.js）：需在 07 的 doGet/doPost 路由新增
+ * `action === 'mintWebAiToken'` 分支，直接回傳本函式結果，前端才能取得權杖；
+ * 在該路由上線前，Web AI 端點對未簽章呼叫一律 fail-closed（見 verifyWebAIRequest）。
+ * @param {GoogleAppsScript.Properties.Properties} [props]
+ * @returns {{token:string, timestamp:number, nonce:string, expiresInSec:number}}
+ */
+function mintWebAiToken(props) {
+  const p = props || PropertiesService.getScriptProperties();
+  const secret = p.getProperty('WEB_AI_SECRET');
+  if (!secret) {
+    console.error('🚨 [Web AI] WEB_AI_SECRET 尚未設定，拒絕簽發權杖 (fail-closed)。');
+    throw new Error('WEB_AI_SECRET 尚未設定，無法簽發 Web AI 權杖。');
+  }
+  const timestamp = Date.now();
+  const nonce = Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  const message = `DD_AI_V2_${timestamp}_${nonce}`;
+  const sigBytes = Utilities.computeHmacSha256Signature(message, secret);
+  const sigB64 = Utilities.base64Encode(sigBytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return { token: `v2.${timestamp}.${nonce}.${sigB64}`, timestamp: timestamp, nonce: nonce, expiresInSec: 300 };
+}
+
 function verifyWebAIRequest(data, e) {
   const props = PropertiesService.getScriptProperties();
-  const WEB_AI_SECRET = props.getProperty('WEB_AI_SECRET') || "DD_WEB_AI_SECURE_KEY_2026";
+  // 2026-12-11 審計修復 (item 8)：移除硬編碼預設 secret。未設定時 fail-closed，
+  // 回傳 { valid: false } 並記錄警示，絕不再用公開的預設值放行。
+  const WEB_AI_SECRET = props.getProperty('WEB_AI_SECRET');
+  if (!WEB_AI_SECRET) {
+    console.error('🚨 [Web AI 安全攔截] WEB_AI_SECRET 尚未設定，拒絕所有 Web AI 請求 (fail-closed)。請至 Script Properties 設定 WEB_AI_SECRET。');
+    return { valid: false, reason: '伺服器尚未設定 Web AI 簽章金鑰 (WEB_AI_SECRET 未設定)' };
+  }
   const client = data?.client || e?.parameter?.client;
   const timestamp = Number(data?.timestamp || e?.parameter?.timestamp);
   const nonce = data?.nonce || e?.parameter?.nonce;
@@ -1371,9 +1660,23 @@ function verifyWebAIRequest(data, e) {
     return { valid: false, reason: '請求權杖已過期 (Expired Timestamp)' };
   }
 
-  const signatureRaw = `DD_AI_${timestamp}_${nonce}_${WEB_AI_SECRET}`;
-  const expectedToken = Utilities.base64Encode(signatureRaw).substring(0, 32);
-  if (appToken !== expectedToken) {
+  // 2026-12-11 審計修復 (item 8)：只接受 v2 HMAC 權杖
+  //（v2.<timestamp>.<nonce>.<base64url(HMAC_SHA256("DD_AI_V2_<ts>_<nonce>", secret))>），
+  // 由 mintWebAiToken() 簽發。舊版 base64 截斷簽章可被任意偽造，已全面停用。
+  const parts = String(appToken).split('.');
+  if (parts.length !== 4 || parts[0] !== 'v2' || Number(parts[1]) !== timestamp || parts[2] !== nonce) {
+    return { valid: false, reason: '舊版簽章已停用，請更新前端以取得 v2 HMAC 權杖 (Legacy Signature Retired)' };
+  }
+  const message = `DD_AI_V2_${timestamp}_${nonce}`;
+  let expectedSig = '';
+  try {
+    const sigBytes = Utilities.computeHmacSha256Signature(message, WEB_AI_SECRET);
+    expectedSig = Utilities.base64Encode(sigBytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  } catch (sigErr) {
+    console.error('🚨 [Web AI] HMAC 簽章計算失敗:', sigErr);
+    return { valid: false, reason: '簽章驗證失敗 (Signature Verification Error)' };
+  }
+  if (parts[3] !== expectedSig) {
     return { valid: false, reason: '防偽簽章校驗失敗 (Invalid Signature)' };
   }
 
@@ -1429,7 +1732,13 @@ function verifyWebAIRequest(data, e) {
     }
     cache.put(rateDayKey, String(countDay + 1), 86400);
 
-  } catch (err) {}
+  } catch (err) {
+    // 2026-12-11 審計修復 (item 8)：原本 catch(err){} 是空的，CacheService 故障時
+    // nonce 檢查與全部頻率限制會被無聲跳過卻仍回傳 { valid: true }（fail-open）。
+    // 改為 fail-closed：記下錯誤並拒絕本次請求。
+    console.error('🚨 [Web AI 安全攔截] Nonce/頻率檢查發生異常，拒絕請求 (fail-closed):', err);
+    return { valid: false, reason: '安全檢查暫時無法執行，請稍後再試 (Security Check Unavailable)' };
+  }
 
   return { valid: true };
 }
@@ -1651,9 +1960,9 @@ ${personaInstruction}
   ]
 }`;
 
-  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length) 
-    ? TEXT_GEMINI_MODELS 
-    : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
+  const baseModels = (typeof TEXT_GEMINI_MODELS !== 'undefined' && TEXT_GEMINI_MODELS.length)
+    ? TEXT_GEMINI_MODELS
+    : (typeof CANONICAL_GEMINI_MODELS !== 'undefined' ? CANONICAL_GEMINI_MODELS : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash', 'gemini-2.5-flash-lite']);
 
   try {
     const cascadeRes = callGeminiRequestCascade({

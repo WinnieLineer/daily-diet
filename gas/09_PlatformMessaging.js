@@ -72,8 +72,23 @@
 // 1. Webhook 驗證 (doGet) 與簽章工具
 // ========================================================
 
-var PLATFORM_GRAPH_API_VERSION = 'v21.0';
-var PLATFORM_GRAPH_BASE_URL = 'https://graph.facebook.com/v21.0';
+var PLATFORM_GRAPH_API_VERSION = 'v27.0';
+// v27.0（2026-11-04 發布；v21.0 將於 2027-01-21 移除）：base URL 必須由版本變數組出，
+// 不可再把版本號寫死在 URL 字串裡，否則下次升級又會只改變數漏改 URL。
+// v27.0 changelog 檢查（2026-12-11）：對 /me/messages、WhatsApp /messages、
+// 媒體下載 GET /{media-id} 三條路徑沒有 breaking change；v27.0 的變更集中在
+// Lead Ads / Pages / Insights / Catalog / Marketing API 與六項 legacy 功能
+// （multi-ID、date formatting、HTTP method override、field aliases、JSONP、
+// async batch——本專案皆未使用）。部署後仍需以真實帳號實測三條路徑。
+var PLATFORM_GRAPH_BASE_URL = 'https://graph.facebook.com/' + PLATFORM_GRAPH_API_VERSION;
+
+// Messenger / WhatsApp 共用的 AI cascade 預算（毫秒）：LINE 側另見 07 的 LINE_AI_BUDGET_MS。
+var PLATFORM_AI_BUDGET_MS = 15000;
+// 去重快取 TTL（秒）：與 LINE 側統一為 600 秒。
+var PLATFORM_DEDUP_TTL_SEC = 600;
+// 傳送失敗達此門檻即通知管理員（同一用戶 3 次，或全域每小時 10 次），每小時最多通知一次。
+var PLATFORM_ADMIN_ALERT_USER_THRESHOLD = 3;
+var PLATFORM_ADMIN_ALERT_HOUR_THRESHOLD = 10;
 
 /**
 * 處理 Meta 的 webhook 驗證 GET 請求。
@@ -145,12 +160,25 @@ return false;
 
 /**
 * 以 POST 呼叫 Graph API 的共用小工具。
-* 網路層例外（timeout、連線失敗）以前會直接 throw，讓整則訊息連同
-* 備援錯誤回覆一起靜默失敗；現在改為回傳 {success:false}，且重試一次。
+* 重試規則：429（rate-limit）與 5xx 最多重試 2 次（共 3 次嘗試），指數退避
+* 1s → 2s → 4s；429 優先遵守回應的 Retry-After（上限 60 秒）；其他 4xx 不重試。
+* 網路層例外（timeout、連線失敗）同樣重試。注意：GAS 的 UrlFetchApp.fetch
+* 不提供 timeout 參數，單次呼叫仍可能被平台側掛住約 60 秒；重試次數即為
+* 總耗時的上界控制，呼叫端另以 AI 預算與 doPost 期限控管。
+* @param {string} url
+* @param {string} token
+* @param {object} payload
+* @param {object} [logCtx] {userId, platform, label, props}：有給才寫失敗日誌 / 計次 / 管理員通知
+* @returns {{success:boolean, code:number, body:string, messageId:string, error:string}}
+* 成功時 messageId 為 Messenger 的 message_id 或 WhatsApp 的 messages[0].id（wamid），
+* 供對帳用；失敗時 messageId 為空字串。
 */
-function platformGraphPost_(url, token, payload) {
+function platformGraphPost_(url, token, payload, logCtx) {
   var lastErr = null;
-  for (var attempt = 0; attempt < 2; attempt++) {
+  var lastCode = 0;
+  var lastBody = '';
+  var delaysMs = [1000, 2000, 4000];
+  for (var attempt = 0; attempt < 3; attempt++) {
     try {
       const res = UrlFetchApp.fetch(url, {
         method: 'post',
@@ -161,19 +189,153 @@ function platformGraphPost_(url, token, payload) {
       });
       const code = res.getResponseCode();
       const body = res.getContentText() || '';
-      if (code < 200 || code >= 300) {
-        console.warn('⚠️ [Graph API 失敗] HTTP ' + code + ' ' + url + ': ' + body.slice(0, 300));
+      lastCode = code;
+      lastBody = body;
+      if (code >= 200 && code < 300) {
+        var messageId = platformParseGraphMessageId_(body);
+        if (messageId) console.log('✅ [Graph API 成功] ' + url + ' message_id/wamid: ' + messageId);
+        return { success: true, code: code, body: body, messageId: messageId, error: ''};
       }
-      return { success: code >= 200 && code < 300, code: code, body: body};
+      var retryable = (code === 429 || (code >= 500 && code < 600));
+      console.warn('⚠️ [Graph API 失敗] HTTP ' + code + ' ' + url + ': ' + body.slice(0, 300));
+      if (!retryable || attempt === 2) {
+        var fail = { success: false, code: code, body: body, messageId: '', error: 'HTTP ' + code};
+        platformNoteSendFailure_(logCtx, code, body);
+        return fail;
+      }
+      var waitMs = delaysMs[attempt] || 4000;
+      if (code === 429) {
+        var retryAfter = platformRetryAfterMs_(res);
+        if (retryAfter > 0) waitMs = Math.min(retryAfter, 60000);
+      }
+      try { Utilities.sleep(waitMs); } catch (sleepErr) {}
     } catch (err) {
       lastErr = err;
       console.warn('⚠️ [Graph API 連線異常] 第 ' + (attempt + 1) + ' 次 ' + url + ':', err);
-      if (attempt === 0) {
-        try { Utilities.sleep(1000); } catch (sleepErr) {}
+      if (attempt === 2) {
+        platformNoteSendFailure_(logCtx, 0, String(err));
+        return { success: false, code: 0, body: '', messageId: '', error: String(err)};
       }
+      try { Utilities.sleep(delaysMs[attempt] || 4000); } catch (sleepErr) {}
     }
   }
-  return { success: false, code: 0, body: '', error: String(lastErr)};
+  platformNoteSendFailure_(logCtx, lastCode, lastBody || String(lastErr || ''));
+  return { success: false, code: lastCode, body: lastBody, messageId: '', error: String(lastErr || ('HTTP ' + lastCode))};
+}
+
+/**
+* 從 Graph API 成功回應解析訊息 id：Messenger 回 message_id，
+* WhatsApp 回 messages[0].id（wamid）。解析失敗回空字串，不拋例外。
+*/
+function platformParseGraphMessageId_(body) {
+  try {
+    var data = JSON.parse(body || '{}');
+    if (data && data.message_id) return String(data.message_id);
+    if (data && data.messages && data.messages[0] && data.messages[0].id) return String(data.messages[0].id);
+  } catch (e) {}
+  return '';
+}
+
+/** 讀取 429 回應的 Retry-After（秒，轉毫秒）；沒有或不合法回 0。 */
+function platformRetryAfterMs_(res) {
+  try {
+    var headers = res.getHeaders() || {};
+    var raw = headers['Retry-After'] || headers['retry-after'] || headers['Retry-after'];
+    var secs = Number(raw);
+    if (secs > 0) return secs * 1000;
+  } catch (e) {}
+  return 0;
+}
+
+/**
+* 傳送失敗的觀測點：寫一筆 recordSystemLog（沿用既有呼叫簽名，不改其內部），
+* 並計次；同一用戶 1 小時內失敗達門檻，或全域每小時失敗達門檻，即以 LINE
+* 推播通知管理員一次（每小時最多一次，避免洗版）。logCtx 缺失時只寫 console。
+*/
+function platformNoteSendFailure_(logCtx, code, detail) {
+  if (!logCtx || !logCtx.userId) return;
+  var label = logCtx.label || '平台傳送';
+  try {
+    if (typeof recordSystemLog === 'function') {
+      recordSystemLog('平台傳送失敗', logCtx.userId, label + ' HTTP ' + code,
+        String(detail || '').slice(0, 200), 'Graph API 傳送失敗（' + (logCtx.platform || '') + '），已重試仍失敗',
+        logCtx.platform || 'Messenger/WhatsApp');
+    }
+  } catch (logErr) {
+    console.warn('⚠️ [平台傳送失敗] 寫系統日誌失敗:', logErr);
+  }
+  try {
+    var cache = CacheService.getScriptCache();
+    var hourKey = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMddHH');
+    var userKey = 'PLATFORM_FAIL_USER_' + platformHashKey_(String(logCtx.userId));
+    var hourCountKey = 'PLATFORM_FAIL_HOUR_' + hourKey;
+    var userCount = Number(cache.get(userKey) || 0) + 1;
+    var hourCount = Number(cache.get(hourCountKey) || 0) + 1;
+    cache.put(userKey, String(userCount), 3600);
+    cache.put(hourCountKey, String(hourCount), 3600);
+    cache.put('PLATFORM_LAST_FAIL', JSON.stringify({
+      time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'),
+      platform: logCtx.platform || '',
+      code: code,
+      detail: String(detail || '').slice(0, 200)
+    }), 3600);
+    var needAlert = userCount >= PLATFORM_ADMIN_ALERT_USER_THRESHOLD ||
+      hourCount >= PLATFORM_ADMIN_ALERT_HOUR_THRESHOLD;
+    if (!needAlert) return;
+    var alertedKey = 'PLATFORM_ADMIN_ALERTED_' + hourKey;
+    if (cache.get(alertedKey)) return;
+    cache.put(alertedKey, '1', 3600);
+    platformNotifyAdmin_(logCtx.props,
+      '🚨 【Daily-Diet 平台傳送異常】\n平台：' + (logCtx.platform || '?') +
+      '\n用戶：' + String(logCtx.userId).slice(0, 40) +
+      '\n最近失敗：HTTP ' + code + '（該用戶 1 小時內 ' + userCount + ' 次，全域 ' + hourCount + ' 次）' +
+      '\n請檢查 Graph API / Token 狀態；詳見系統日誌「平台傳送失敗」。');
+  } catch (countErr) {
+    console.warn('⚠️ [平台傳送失敗] 計次 / 管理員通知失敗:', countErr);
+  }
+}
+
+/** 以 LINE 推播通知管理員（沿用 07:333-352 的 ADMIN_LINE_USER_ID + pushTextMessage 模式）。 */
+function platformNotifyAdmin_(props, text) {
+  try {
+    if (!props) props = PropertiesService.getScriptProperties();
+    var adminId = props.getProperty('ADMIN_LINE_USER_ID') || '';
+    var lineToken = props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') || props.getProperty('CHANNEL_ACCESS_TOKEN') || '';
+    if (!adminId || !lineToken) {
+      console.warn('⚠️ [平台管理員通知] ADMIN_LINE_USER_ID 或 LINE token 未設定，無法推播');
+      return;
+    }
+    if (typeof pushTextMessage !== 'function') {
+      console.warn('⚠️ [平台管理員通知] pushTextMessage 未定義，無法推播');
+      return;
+    }
+    pushTextMessage(adminId, text, lineToken, props);
+  } catch (err) {
+    console.warn('⚠️ [平台管理員通知] 推播失敗:', err);
+  }
+}
+
+/** 管理員診斷端點用的傳送健康摘要（不含任何 token / secret 值，只有是否已設定）。 */
+function platformGetSendHealth_(props) {
+  if (!props) props = PropertiesService.getScriptProperties();
+  var health = {
+    graphApiVersion: PLATFORM_GRAPH_API_VERSION,
+    graphBaseUrl: PLATFORM_GRAPH_BASE_URL,
+    tokensConfigured: {
+      messenger: !!(props.getProperty('FB_PAGE_ACCESS_TOKEN') || ''),
+      whatsapp: !!(props.getProperty('WHATSAPP_TOKEN') || '') && !!(props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '')
+    },
+    hourFailures: 0,
+    lastFailure: null
+  };
+  try {
+    var cache = CacheService.getScriptCache();
+    var hourKey = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMddHH');
+    health.hourFailures = Number(cache.get('PLATFORM_FAIL_HOUR_' + hourKey) || 0);
+    var lastRaw = cache.get('PLATFORM_LAST_FAIL');
+    if (lastRaw) { try { health.lastFailure = JSON.parse(lastRaw); } catch (e) {} }
+  } catch (e) {}
+  return health;
 }
 
 /**
@@ -201,16 +363,18 @@ return parts;
 * @param {GoogleAppsScript.Properties.Properties} props
 * @param {Array<{title:string,payload:string}>} [quickReplies] 選填，最多 13 個，title 最多 20 字
 */
-function sendMessengerText(psid, text, props, quickReplies) {
-if (!psid ||!text) return { success: false, error: '缺少 psid 或文字'};
+function sendMessengerText(psid, text, props, quickReplies, tokens) {
+if (!psid ||!text) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少 psid 或文字'};
 if (!props) props = PropertiesService.getScriptProperties();
-const token = props.getProperty('FB_PAGE_ACCESS_TOKEN') || '';
+const token = (tokens && tokens.messenger) || props.getProperty('FB_PAGE_ACCESS_TOKEN') || '';
 if (!token) {
 console.warn('⚠️ [Messenger] FB_PAGE_ACCESS_TOKEN 尚未設定，無法傳送');
-return { success: false, error: 'FB_PAGE_ACCESS_TOKEN 未設定'};
+platformNoteSendFailure_({ userId: 'FB:' + String(psid), platform: 'messenger', label: 'Messenger 純文字', props: props }, 0, 'FB_PAGE_ACCESS_TOKEN 未設定');
+return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: 'FB_PAGE_ACCESS_TOKEN 未設定'};
 }
-let last = { success: false};
+let last = { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: ''};
 const chunks = platformSplitText_(text, 1800);
+last.totalChunks = chunks.length;
 for (let i = 0; i < chunks.length; i++) {
 const message = { text: chunks[i]};
 // 只在最後一段掛快速回覆
@@ -226,9 +390,15 @@ payload: String(b.payload || b.title || '')
 last = platformGraphPost_(
 PLATFORM_GRAPH_BASE_URL + '/me/messages',
 token,
-{ recipient: { id: String(psid)}, messaging_type: 'RESPONSE', message: message}
+{ recipient: { id: String(psid)}, messaging_type: 'RESPONSE', message: message},
+{ userId: 'FB:' + String(psid), platform: 'messenger', label: 'Messenger 純文字', props: props }
 );
-if (!last.success) break;
+last.totalChunks = chunks.length;
+last.sentChunks = last.success ? i + 1 : i;
+if (!last.success) {
+console.warn('⚠️ [Messenger] 長文分段傳送中斷：第 ' + (i + 1) + '/' + chunks.length + ' 段失敗，後段未送出');
+break;
+}
 }
 return last;
 }
@@ -241,17 +411,19 @@ return last;
 * @param {Array<{id:string,title:string}>} [buttons] 選填，最多 3 個，title 最多 20 字；
 * 內文超過 1024 字或超過 3 個按鈕時改走純文字（互動訊息內文上限 1024 字，不截斷）。
 */
-function sendWhatsAppText(phone, text, props, buttons) {
-if (!phone ||!text) return { success: false, error: '缺少電話號碼或文字'};
+function sendWhatsAppText(phone, text, props, buttons, tokens) {
+if (!phone ||!text) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少電話號碼或文字'};
 if (!props) props = PropertiesService.getScriptProperties();
-const token = props.getProperty('WHATSAPP_TOKEN') || '';
-const phoneNumberId = props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '';
+const token = (tokens && tokens.whatsapp) || props.getProperty('WHATSAPP_TOKEN') || '';
+const phoneNumberId = (tokens && tokens.whatsappPhoneId) || props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '';
 if (!token ||!phoneNumberId) {
 console.warn('⚠️ [WhatsApp] WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 尚未設定，無法傳送');
-return { success: false, error: 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未設定'};
+platformNoteSendFailure_({ userId: 'WA:' + String(phone).replace(/^\+/, ''), platform: 'whatsapp', label: 'WhatsApp 純文字', props: props }, 0, 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未設定');
+return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未設定'};
 }
 const cleanPhone = String(phone).replace(/^\+/, '').replace(/[^0-9]/g, '');
 const url = PLATFORM_GRAPH_BASE_URL + '/' + encodeURIComponent(phoneNumberId) + '/messages';
+const logCtx = { userId: 'WA:' + cleanPhone, platform: 'whatsapp', label: 'WhatsApp 純文字', props: props };
 // 有 1~3 個按鈕且內文在 1024 字內時用互動訊息（WhatsApp 互動按鈕上限 3 個、
 // 內文上限 1024 字）；內文過長時不截斷，改走下方純文字流程，
 // 再由 sendPlatformTextWithActions() 補一則按鈕訊息。
@@ -270,12 +442,13 @@ return { type: 'reply', reply: { id: String(b.id || b.title || '').slice(0, 256)
 })
 }
 }
-});
+}, logCtx);
 // 互動訊息發送失敗（例如已超過 24 小時客服窗口）時退回純文字。
-if (res && res.success) return res;
+if (res && res.success) { res.sentChunks = 1; res.totalChunks = 1; return res; }
 }
-let last = { success: false};
+let last = { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: ''};
 const chunks = platformSplitText_(text, 4000);
+last.totalChunks = chunks.length;
 for (let i = 0; i < chunks.length; i++) {
 last = platformGraphPost_(url, token, {
 messaging_product: 'whatsapp',
@@ -283,8 +456,13 @@ recipient_type: 'individual',
 to: cleanPhone,
 type: 'text',
 text: { preview_url: false, body: chunks[i]}
-});
-if (!last.success) break;
+}, logCtx);
+last.totalChunks = chunks.length;
+last.sentChunks = last.success ? i + 1 : i;
+if (!last.success) {
+console.warn('⚠️ [WhatsApp] 長文分段傳送中斷：第 ' + (i + 1) + '/' + chunks.length + ' 段失敗，後段未送出');
+break;
+}
 }
 return last;
 }
@@ -296,13 +474,27 @@ return last;
 * @param {GoogleAppsScript.Properties.Properties} props
 * @param {Array} [quickRepliesOrButtons] Messenger 用 {title,payload}，WhatsApp 用 {id,title}
 */
+/**
+* 一則訊息只讀一次 token：由 handlePlatformEvents() 讀好放進 ctx.tokens，
+* 各傳送函式優先用它，缺失時才回退到逐次讀 Script Properties。
+* @returns {{messenger:string, whatsapp:string, whatsappPhoneId:string}}
+*/
+function platformTokens_(props) {
+if (!props) props = PropertiesService.getScriptProperties();
+return {
+messenger: props.getProperty('FB_PAGE_ACCESS_TOKEN') || '',
+whatsapp: props.getProperty('WHATSAPP_TOKEN') || '',
+whatsappPhoneId: props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || ''
+};
+}
+
 function sendPlatformText(ctx, text, props, quickRepliesOrButtons) {
-if (!ctx ||!ctx.userId) return { success: false, error: '缺少 ctx.userId'};
+if (!ctx ||!ctx.userId) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少 ctx.userId'};
 if (ctx.platform === 'messenger') {
-return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, quickRepliesOrButtons);
+return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, quickRepliesOrButtons, ctx.tokens);
 }
 if (ctx.platform === 'whatsapp') {
-return sendWhatsAppText(ctx.userId.replace(/^WA:/, ''), text, props, quickRepliesOrButtons);
+return sendWhatsAppText(ctx.userId.replace(/^WA:/, ''), text, props, quickRepliesOrButtons, ctx.tokens);
 }
 // Telegram 分支（10_TelegramMessaging.js）：quickRepliesOrButtons 在此路徑不使用，
 // 要掛按鈕請走 sendPlatformTextWithActions。
@@ -310,7 +502,7 @@ if (ctx.platform === 'telegram') {
 return sendTelegramText(ctx.userId.replace(/^TG:/, ''), text, props, false);
 }
 console.warn('⚠️ [平台傳送] 未知平台：' + ctx.platform);
-return { success: false, error: '未知平台：' + ctx.platform};
+return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '未知平台：' + ctx.platform};
 }
 
 // ========================================================
@@ -343,13 +535,14 @@ return platformMainActions_().slice(0, 3);
 * 按鈕為 postback，按下後以 payload 回傳到 webhook（已由正規化處理）。
 * @param {Array<{title:string,subtitle:string,buttons?:Array<{title:string,payload:string}>}>} elements
 */
-function sendMessengerGenericTemplate_(psid, elements, props) {
-if (!psid || !elements || elements.length === 0) return { success: false, error: '缺少 psid 或卡片' };
+function sendMessengerGenericTemplate_(psid, elements, props, tokens) {
+if (!psid || !elements || elements.length === 0) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少 psid 或卡片' };
 if (!props) props = PropertiesService.getScriptProperties();
-const token = props.getProperty('FB_PAGE_ACCESS_TOKEN') || '';
+const token = (tokens && tokens.messenger) || props.getProperty('FB_PAGE_ACCESS_TOKEN') || '';
 if (!token) {
 console.warn('⚠️ [Messenger] FB_PAGE_ACCESS_TOKEN 尚未設定，無法傳送輪播卡片');
-return { success: false, error: 'FB_PAGE_ACCESS_TOKEN 未設定' };
+platformNoteSendFailure_({ userId: 'FB:' + String(psid), platform: 'messenger', label: 'Messenger 輪播卡片', props: props }, 0, 'FB_PAGE_ACCESS_TOKEN 未設定');
+return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: 'FB_PAGE_ACCESS_TOKEN 未設定' };
 }
 const els = elements.slice(0, 10).map(function (el) {
 const out = {
@@ -370,7 +563,8 @@ token,
 recipient: { id: String(psid) },
 messaging_type: 'RESPONSE',
 message: { attachment: { type: 'template', payload: { template_type: 'generic', elements: els } } }
-}
+},
+{ userId: 'FB:' + String(psid), platform: 'messenger', label: 'Messenger 輪播卡片', props: props }
 );
 }
 
@@ -379,14 +573,15 @@ message: { attachment: { type: 'template', payload: { template_type: 'generic', 
 * 內文上限 1024 字、按鈕文字上限 20 字、每列標題上限 24 字、
 * 列說明上限 72 字、最多 10 列。點選後以 list_reply.id 回傳到 webhook。
 */
-function sendWhatsAppList_(phone, bodyText, buttonText, rows, props) {
-if (!phone || !bodyText || !rows || rows.length === 0) return { success: false, error: '缺少參數' };
+function sendWhatsAppList_(phone, bodyText, buttonText, rows, props, tokens) {
+if (!phone || !bodyText || !rows || rows.length === 0) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少參數' };
 if (!props) props = PropertiesService.getScriptProperties();
-const token = props.getProperty('WHATSAPP_TOKEN') || '';
-const phoneNumberId = props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '';
+const token = (tokens && tokens.whatsapp) || props.getProperty('WHATSAPP_TOKEN') || '';
+const phoneNumberId = (tokens && tokens.whatsappPhoneId) || props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '';
 if (!token || !phoneNumberId) {
 console.warn('⚠️ [WhatsApp] WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 尚未設定，無法傳送選單');
-return { success: false, error: 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未設定' };
+platformNoteSendFailure_({ userId: 'WA:' + String(phone).replace(/^\+/, ''), platform: 'whatsapp', label: 'WhatsApp 選單列表', props: props }, 0, 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未設定');
+return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: 'WHATSAPP_TOKEN 或 WHATSAPP_PHONE_NUMBER_ID 未設定' };
 }
 const cleanPhone = String(phone).replace(/^\+/, '').replace(/[^0-9]/g, '');
 return platformGraphPost_(
@@ -414,7 +609,8 @@ description: String(r.description || '').slice(0, 72)
 }]
 }
 }
-}
+},
+{ userId: 'WA:' + cleanPhone, platform: 'whatsapp', label: 'WhatsApp 選單列表', props: props }
 );
 }
 
@@ -422,9 +618,9 @@ description: String(r.description || '').slice(0, 72)
 * WhatsApp 補發一則短按鈕訊息（內文只有「👇 點按鈕繼續：」）。
 * 用在主內文超過 1024 字、無法直接掛互動按鈕時：先傳純文字，再補這則。
 */
-function sendWhatsAppButtonsFollowUp_(phone, props, buttons) {
+function sendWhatsAppButtonsFollowUp_(phone, props, buttons, tokens) {
 const list = (buttons && buttons.length > 0 ? buttons : platformWhatsAppActions_()).slice(0, 3);
-return sendWhatsAppText(phone, '👇 點按鈕繼續：', props, list);
+return sendWhatsAppText(phone, '👇 點按鈕繼續：', props, list, tokens);
 }
 
 /**
@@ -435,15 +631,19 @@ return sendWhatsAppText(phone, '👇 點按鈕繼續：', props, list);
 * 內文的純文字本體不變，只附加可點按的動作。
 */
 function sendPlatformTextWithActions(ctx, text, props) {
-if (!ctx || !ctx.userId) return { success: false, error: '缺少 ctx.userId' };
+if (!ctx || !ctx.userId) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少 ctx.userId' };
 if (ctx.platform === 'messenger') {
-return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, platformMainActions_());
+return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, platformMainActions_(), ctx.tokens);
 }
 if (ctx.platform === 'whatsapp') {
 const phone = ctx.userId.replace(/^WA:/, '');
-const res = sendWhatsAppText(phone, text, props, platformWhatsAppActions_());
+const res = sendWhatsAppText(phone, text, props, platformWhatsAppActions_(), ctx.tokens);
 if (res && res.success && String(text || '').length > 1024) {
-sendWhatsAppButtonsFollowUp_(phone, props, platformWhatsAppActions_());
+// 補發按鈕訊息的結果要留下來：主文成功但按鈕補發失敗時，使用者會看到
+// 沒有按鈕的長文；呼叫端可由 followUpOk 判斷，不再直接丟棄回傳值。
+const followUp = sendWhatsAppButtonsFollowUp_(phone, props, platformWhatsAppActions_(), ctx.tokens);
+res.followUpOk = !!(followUp && followUp.success);
+if (!res.followUpOk) console.warn('⚠️ [WhatsApp] 按鈕補發訊息失敗，主文已送出，使用者看不到按鈕');
 }
 return res;
 }
@@ -459,14 +659,11 @@ return sendPlatformText(ctx, text, props);
 * 之後每餐一卡（最多 9 餐，總卡數上限 10）。
 */
 function platformDailySummaryCarouselElements_(todayLogs, goals, isEn, dateStr) {
-let totalCal = 0, totalPro = 0, totalWat = 0;
-(todayLogs || []).forEach(function (l) {
-totalCal += Number(l.calories) || 0;
-totalPro += Number(l.protein) || 0;
-totalWat += Number(l.water) || 0;
-});
-const targetCal = Number(goals.calories) || 2000;
-const targetPro = Number(goals.protein) || 100;
+const totals = platformSumTotals_(todayLogs);
+const totalCal = totals.cal, totalPro = totals.pro, totalWat = totals.wat;
+const targets = platformGoalTargets_(goals);
+const targetCal = targets.cal;
+const targetPro = targets.pro;
 const elements = [{
 title: (isEn ? '📊 Daily Summary ' : '📊 今日總結 ') + dateStr,
 subtitle: (isEn ? 'Total: ' : '總計：') + totalCal + ' / ' + targetCal +
@@ -496,7 +693,8 @@ if (ctx.platform === 'messenger' && todayLogs && todayLogs.length > 0) {
 const res = sendMessengerGenericTemplate_(
 ctx.userId.replace(/^FB:/, ''),
 platformDailySummaryCarouselElements_(todayLogs, goals, isEn, getTodayDateString()),
-props
+props,
+ctx.tokens
 );
 if (res && res.success) return res;
 console.warn('⚠️ [Messenger] 今日輪播卡片傳送失敗，改回純文字');
@@ -511,67 +709,90 @@ return sendPlatformTextWithActions(ctx, platformFormatDailySummary_(ctx.userId, 
 /**
 * 下載 Messenger 附件（圖片 / 語音）的二進位內容，回傳 base64。
 * Messenger 的 attachment.payload.url 是帶簽名的暫存連結，直接 GET 即可。
+* 失敗時重試一次（間隔 1 秒）；兩次都失敗回傳 null，呼叫端須以
+* ctx.mediaFailed 告知用戶重傳，不要靜默當成純文字或直接丟棄。
+* 注意：GAS UrlFetchApp.fetch 不提供 timeout 參數，無法設定 30 秒逾時。
 */
-function downloadMessengerAttachment_(attachment) {
+function downloadMessengerAttachment_(attachment, logCtx) {
 if (!attachment ||!attachment.payload ||!attachment.payload.url) return null;
+var lastErr = null;
+for (var attempt = 0; attempt < 2; attempt++) {
 try {
 const res = UrlFetchApp.fetch(attachment.payload.url, { muteHttpExceptions: true});
 if (res.getResponseCode()!== 200) {
-console.warn('⚠️ [Messenger] 下載附件失敗 HTTP ' + res.getResponseCode());
-return null;
-}
+console.warn('⚠️ [Messenger] 下載附件失敗 HTTP ' + res.getResponseCode() + '（第 ' + (attempt + 1) + ' 次）');
+lastErr = 'HTTP ' + res.getResponseCode();
+} else {
 const blob = res.getBlob();
 return {
 base64: Utilities.base64Encode(blob.getBytes()),
 mimeType: blob.getContentType() || (attachment.type === 'audio'? 'audio/mp4': 'image/jpeg')
 };
-} catch (err) {
-console.warn('⚠️ [Messenger] 下載附件異常:', err);
-return null;
 }
+} catch (err) {
+console.warn('⚠️ [Messenger] 下載附件異常（第 ' + (attempt + 1) + ' 次）:', err);
+lastErr = String(err);
+}
+if (attempt === 0) { try { Utilities.sleep(1000); } catch (sleepErr) {} }
+}
+if (logCtx) platformNoteSendFailure_({ userId: logCtx.userId, platform: 'messenger', label: 'Messenger 附件下載', props: logCtx.props }, 0, String(lastErr || '下載失敗'));
+return null;
 }
 
 /**
 * 下載 WhatsApp 媒體（用 media id 先換 URL，再用 token 抓檔），回傳 base64。
+* 兩段 fetch 各重試一次（間隔 1 秒）；都失敗回傳 null，呼叫端須以
+* ctx.mediaFailed 告知用戶重傳。token 優先用傳入的 tokens，一則訊息只讀一次。
 * @param {string} mediaId WhatsApp 的 media id（訊息裡的 image.id / audio.id）
 * @param {GoogleAppsScript.Properties.Properties} props
+* @param {object} [logCtx] {userId, tokens}
 */
-function downloadWhatsAppMedia_(mediaId, props) {
+function downloadWhatsAppMedia_(mediaId, props, logCtx) {
 if (!mediaId) return null;
 if (!props) props = PropertiesService.getScriptProperties();
-const token = props.getProperty('WHATSAPP_TOKEN') || '';
+const token = (logCtx && logCtx.tokens && logCtx.tokens.whatsapp) || props.getProperty('WHATSAPP_TOKEN') || '';
 if (!token) {
 console.warn('⚠️ [WhatsApp] WHATSAPP_TOKEN 尚未設定，無法下載媒體');
 return null;
 }
+var lastErr = null;
+for (var attempt = 0; attempt < 2; attempt++) {
 try {
 const metaRes = UrlFetchApp.fetch(
 PLATFORM_GRAPH_BASE_URL + '/' + encodeURIComponent(String(mediaId)),
 { headers: { Authorization: 'Bearer ' + token}, muteHttpExceptions: true}
 );
 if (metaRes.getResponseCode()!== 200) {
-console.warn('⚠️ [WhatsApp] 查詢媒體失敗 HTTP ' + metaRes.getResponseCode() + ': ' + metaRes.getContentText().slice(0, 200));
-return null;
-}
+console.warn('⚠️ [WhatsApp] 查詢媒體失敗 HTTP ' + metaRes.getResponseCode() + ': ' + metaRes.getContentText().slice(0, 200) + '（第 ' + (attempt + 1) + ' 次）');
+lastErr = 'HTTP ' + metaRes.getResponseCode();
+} else {
 const meta = JSON.parse(metaRes.getContentText() || '{}');
-if (!meta.url) return null;
+if (!meta.url) { lastErr = '媒體回應無 url'; }
+else {
 const fileRes = UrlFetchApp.fetch(meta.url, {
 headers: { Authorization: 'Bearer ' + token},
 muteHttpExceptions: true
 });
 if (fileRes.getResponseCode()!== 200) {
-console.warn('⚠️ [WhatsApp] 下載媒體檔失敗 HTTP ' + fileRes.getResponseCode());
-return null;
-}
+console.warn('⚠️ [WhatsApp] 下載媒體檔失敗 HTTP ' + fileRes.getResponseCode() + '（第 ' + (attempt + 1) + ' 次）');
+lastErr = 'HTTP ' + fileRes.getResponseCode();
+} else {
 const blob = fileRes.getBlob();
 return {
 base64: Utilities.base64Encode(blob.getBytes()),
 mimeType: meta.mime_type || blob.getContentType() || 'image/jpeg'
 };
-} catch (err) {
-console.warn('⚠️ [WhatsApp] 下載媒體異常:', err);
-return null;
 }
+}
+}
+} catch (err) {
+console.warn('⚠️ [WhatsApp] 下載媒體異常（第 ' + (attempt + 1) + ' 次）:', err);
+lastErr = String(err);
+}
+if (attempt === 0) { try { Utilities.sleep(1000); } catch (sleepErr) {} }
+}
+if (logCtx && logCtx.userId) platformNoteSendFailure_({ userId: logCtx.userId, platform: 'whatsapp', label: 'WhatsApp 媒體下載', props: props }, 0, String(lastErr || '下載失敗'));
+return null;
 }
 
 // ========================================================
@@ -611,7 +832,10 @@ imageBase64: null,
 audioBase64: null,
 audioContentType: 'audio/mp4',
 imageCaption: '',
-timestampMs: Number(msg.timestamp) || Date.now()
+timestampMs: Number(msg.timestamp) || Date.now(),
+// 媒體下載失敗旗標：下載失敗不是「沒有內容」，入口須回覆用戶重傳，
+// 不可靜默跳過（舊行為：下載失敗 → 無文字無圖片 → 直接 return 丟棄）。
+mediaFailed: false
 };
 
 // 按鈕 / 快速回覆：payload 當作指令文字
@@ -631,14 +855,15 @@ if (message.text) ctx.text = String(message.text).trim();
 
 (message.attachments || []).forEach(function (att) {
 if (att.type === 'image') {
-const dl = downloadMessengerAttachment_(att);
+const dl = downloadMessengerAttachment_(att, { userId: ctx.userId, props: props });
 if (dl) ctx.imageBase64 = dl.base64;
+else ctx.mediaFailed = true;
 } else if (att.type === 'audio') {
-const dl = downloadMessengerAttachment_(att);
+const dl = downloadMessengerAttachment_(att, { userId: ctx.userId, props: props });
 if (dl) {
 ctx.audioBase64 = dl.base64;
 ctx.audioContentType = dl.mimeType || 'audio/mp4';
-}
+} else ctx.mediaFailed = true;
 }
 });
 out.push(ctx);
@@ -647,7 +872,7 @@ out.push(ctx);
 return out;
 }
 
-function normalizeWhatsAppEvents(data, props) {
+function normalizeWhatsAppEvents(data, props, tokens) {
 const out = [];
 if (!data || data.object!== 'whatsapp_business_account' ||!Array.isArray(data.entry)) return out;
 data.entry.forEach(function (entry) {
@@ -675,25 +900,29 @@ imageBase64: null,
 audioBase64: null,
 audioContentType: 'audio/ogg',
 imageCaption: '',
-timestampMs: (Number(m.timestamp) || Math.floor(Date.now() / 1000)) * 1000
+timestampMs: (Number(m.timestamp) || Math.floor(Date.now() / 1000)) * 1000,
+// 媒體下載失敗旗標（見 normalizeMessengerEvents 說明）。
+mediaFailed: false
 };
 if (m.type === 'text' && m.text) {
 ctx.text = String(m.text.body || '').trim();
 } else if (m.type === 'image' && m.image) {
 ctx.imageCaption = String(m.image.caption || '').trim();
-const dl = downloadWhatsAppMedia_(m.image.id, props);
+const dl = downloadWhatsAppMedia_(m.image.id, props, { userId: ctx.userId, tokens: tokens });
 if (dl) ctx.imageBase64 = dl.base64;
+else ctx.mediaFailed = true;
 } else if (m.type === 'sticker' && m.sticker) {
 // 貼圖當作圖片處理（WhatsApp 貼圖也是 webp 媒體）
-const dl = downloadWhatsAppMedia_(m.sticker.id, props);
+const dl = downloadWhatsAppMedia_(m.sticker.id, props, { userId: ctx.userId, tokens: tokens });
 if (dl) ctx.imageBase64 = dl.base64;
+else ctx.mediaFailed = true;
 } else if ((m.type === 'audio' || m.type === 'voice') && (m.audio || m.voice)) {
 const media = m.audio || m.voice;
-const dl = downloadWhatsAppMedia_(media.id, props);
+const dl = downloadWhatsAppMedia_(media.id, props, { userId: ctx.userId, tokens: tokens });
 if (dl) {
 ctx.audioBase64 = dl.base64;
 ctx.audioContentType = dl.mimeType || media.mime_type || 'audio/ogg';
-}
+} else ctx.mediaFailed = true;
 } else if (m.type === 'interactive' && m.interactive) {
 const reply = m.interactive.button_reply || m.interactive.list_reply || {};
 ctx.text = String(reply.id || reply.title || '').trim();
@@ -708,6 +937,23 @@ return out;
 }
 
 /**
+* 去重鍵：一律先 SHA-256 再取前 64 字元，取代原本直接 .slice(0, 250) 截斷
+* 原始 id 的做法——截斷可能讓兩個不同事件撞成同一個鍵。
+*/
+function platformHashKey_(raw) {
+try {
+var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(raw || ''));
+return platformBytesToHex_(digest).slice(0, 64);
+} catch (e) {
+return String(raw || '').slice(0, 100);
+}
+}
+
+function platformDedupKey_(platform, rawId) {
+return 'PLATFORM_EVENT_SEEN_' + platform + '_' + platformHashKey_(String(rawId));
+}
+
+/**
 * 去重檢查：Meta 會重試 webhook，同一 message id / wamid 在 10 分鐘內只處理一次，
 * 避免重複記帳（與 LINE 的 LINE_EVENT_SEEN_* 機制相同概念）。
 * 注意：這裡只「檢查」，不標記。標記要等訊息處理完（回覆已發送）才由
@@ -718,23 +964,36 @@ function platformEventSeen_(platform, rawId) {
 if (!rawId) return false;
 try {
 const cache = CacheService.getScriptCache();
-const key = ('PLATFORM_EVENT_SEEN_' + platform + '_' + String(rawId)).slice(0, 250);
-return !!cache.get(key);
+return !!cache.get(platformDedupKey_(platform, rawId));
 } catch (e) {
+console.warn('⚠️ [平台去重] 檢查快取異常:', e);
 return false;
 }
 }
 
 /**
-* 去重標記：訊息處理完成（回覆已發送）後才呼叫，10 分鐘內同一事件不再重複處理。
+* 去重標記：訊息處理完成（回覆已發送）後才呼叫，600 秒內同一事件不再重複處理。
+* 寫入時以 LockService 短鎖序列化，避免兩個平行投遞同時寫入；
+* 但 check → 處理 → mark 本身仍有競態窗口：真正的防重複靠 saveMealLog
+* 以餐點 id（= 事件時間戳）做 upsert，同一事件重跑也不會重複記帳。
 */
 function platformEventMarkSeen_(platform, rawId) {
 if (!rawId) return;
+var lock = null;
+try {
+lock = LockService.getScriptLock();
+lock.tryLock(2000);
+} catch (lockErr) {
+console.warn('⚠️ [平台去重] 取得去重鎖失敗，仍繼續標記:', lockErr);
+}
 try {
 const cache = CacheService.getScriptCache();
-const key = ('PLATFORM_EVENT_SEEN_' + platform + '_' + String(rawId)).slice(0, 250);
-cache.put(key, 'processed', 600);
-} catch (e) {}
+cache.put(platformDedupKey_(platform, rawId), 'processed', PLATFORM_DEDUP_TTL_SEC);
+} catch (e) {
+console.warn('⚠️ [平台去重] 標記快取異常:', e);
+} finally {
+try { if (lock) lock.releaseLock(); } catch (relErr) {}
+}
 }
 
 // ========================================================
@@ -742,15 +1001,12 @@ cache.put(key, 'processed', 600);
 // ========================================================
 
 function platformFormatMealConfirm_(meal, todayLogs, goals, isEn) {
-let totalCal = 0, totalPro = 0, totalWat = 0;
-(todayLogs || []).forEach(function (l) {
-totalCal += Number(l.calories) || 0;
-totalPro += Number(l.protein) || 0;
-totalWat += Number(l.water) || 0;
-});
-const targetCal = Number(goals.calories) || 2000;
-const targetPro = Number(goals.protein) || 100;
-const targetWat = Number(goals.water) || 2500;
+const totals = platformSumTotals_(todayLogs);
+const totalCal = totals.cal, totalPro = totals.pro, totalWat = totals.wat;
+const targets = platformGoalTargets_(goals);
+const targetCal = targets.cal;
+const targetPro = targets.pro;
+const targetWat = targets.wat;
 const comment = meal.panda_comment || meal.comment || '';
 if (isEn) {
 return '✅ Logged: \n' +
@@ -770,27 +1026,24 @@ totalPro + ' / ' + targetPro + 'g 蛋白質 · 💧 ' + totalWat + ' / ' + targe
 
 function platformFormatDailySummary_(userId, todayLogs, goals, isEn) {
 const dateStr = getTodayDateString();
-let totalCal = 0, totalPro = 0, totalCarb = 0, totalFat = 0, totalWat = 0;
+const totals = platformSumTotals_(todayLogs);
+const totalCal = totals.cal, totalPro = totals.pro, totalCarb = totals.carb, totalFat = totals.fat, totalWat = totals.wat;
+const targets = platformGoalTargets_(goals);
 const lines = [];
 (todayLogs || []).forEach(function (l) {
-totalCal += Number(l.calories) || 0;
-totalPro += Number(l.protein) || 0;
-totalCarb += Number(l.carbs) || 0;
-totalFat += Number(l.fat) || 0;
-totalWat += Number(l.water) || 0;
 lines.push('· ' + (l.time || '') + ' ' + (l.dish_name || '') +
 ' — ' + (Number(l.calories) || 0) + ' 大卡 / ' + (Number(l.protein) || 0) + 'g 蛋白質');
 });
 if (isEn) {
 if (lines.length === 0) return '📊 No meals logged yet today (' + dateStr + '). Send a food photo or type a dish name to log your first meal! 🐼';
 return '📊 Daily Summary (' + dateStr + ')\n' + lines.join('\n') + '\n' +
-'—\nTotal: ' + totalCal + ' / ' + (Number(goals.calories) || 2000) + ' kcal · ' +
-totalPro + ' / ' + (Number(goals.protein) || 100) + 'g protein · 💧 ' + totalWat + ' / ' + (Number(goals.water) || 2500) + 'ml water';
+'—\nTotal: ' + totalCal + ' / ' + targets.cal + ' kcal · ' +
+totalPro + ' / ' + targets.pro + 'g protein · 💧 ' + totalWat + ' / ' + targets.wat + 'ml water';
 }
 if (lines.length === 0) return '📊 今天（' + dateStr + '）還沒有任何紀錄，傳一張餐點照片或輸入食物名稱，就可以開始記錄囉！🐼';
 return '📊 今日總結（' + dateStr + '）\n' + lines.join('\n') + '\n' +
-'—\n總計：' + totalCal + ' / ' + (Number(goals.calories) || 2000) + ' 大卡 · ' +
-totalPro + ' / ' + (Number(goals.protein) || 100) + 'g 蛋白質 · 💧 ' + totalWat + ' / ' + (Number(goals.water) || 2500) + 'ml 水';
+'—\n總計：' + totalCal + ' / ' + targets.cal + ' 大卡 · ' +
+totalPro + ' / ' + targets.pro + 'g 蛋白質 · 💧 ' + totalWat + ' / ' + targets.wat + 'ml 水';
 }
 
 function platformFormatRecommendation_(rec, isEn) {
@@ -841,6 +1094,90 @@ return '🐼 Daily-Diet 熊貓教練 — ' + platformName + ' 指令\n' +
 '· 我的id：查看你的平台用戶 ID。';
 }
 
+/**
+* 今日加總（共用）：原本散在 4 處（輪播卡、確認卡、總結、指令分支），
+* 各自寫迴圈且 2000 / 100 預設值寫死在每一處；統一由這裡算。
+* @returns {{cal:number, pro:number, carb:number, fat:number, wat:number}}
+*/
+function platformSumTotals_(logs) {
+var t = { cal: 0, pro: 0, carb: 0, fat: 0, wat: 0 };
+(logs || []).forEach(function (l) {
+t.cal += Number(l.calories) || 0;
+t.pro += Number(l.protein) || 0;
+t.carb += Number(l.carbs) || 0;
+t.fat += Number(l.fat) || 0;
+t.wat += Number(l.water) || 0;
+});
+return t;
+}
+
+/** 目標預設值（共用）：熱量 2000、蛋白質 100g、水 2500ml。 */
+function platformGoalTargets_(goals) {
+goals = goals || {};
+return {
+cal: Number(goals.calories) || 2000,
+pro: Number(goals.protein) || 100,
+wat: Number(goals.water) || 2500
+};
+}
+
+/**
+* 斷食窗口提醒（共用）：LINE 照片 / 文字、平台照片 / 文字四處原本各自
+* 拼同一段提醒文字；統一由這裡產生，analysis.panda_comment 由呼叫端接上。
+* 不在窗口外時回空字串。
+*/
+function platformFastingNotice_(goals, isEn) {
+if (!goals || !goals.fasting_enabled || typeof isOutsideEatingWindow !== 'function') return '';
+if (!isOutsideEatingWindow(new Date(), goals.fasting_start, goals.fasting_end)) return '';
+return isEn
+? '\n\n⏰ Notice: You\'re outside your eating window (' + goals.fasting_start + '~' + goals.fasting_end + '). This meal broke your fast!'
+: '\n\n⏰ 提醒：目前為斷食時段（設定窗口 ' + goals.fasting_start + ' ~ ' + goals.fasting_end + '），此餐已打破斷食喔！';
+}
+
+/** 把斷食提醒接上 analysis.panda_comment（無提醒時不動）。 */
+function platformAppendFastingNotice_(analysis, goals, isEn) {
+var notice = platformFastingNotice_(goals, isEn);
+if (!notice) return;
+analysis.panda_comment = (analysis.panda_comment || '') + notice;
+}
+
+/**
+* 歷史日期補記前綴解析（共用，LINE 與平台同一寫法）：
+* 「補記 昨天 雞胸便當」「補記 9/7 牛肉麵」「補記 2026-09-07 牛肉麵」。
+* @returns {{targetMealDate:string, cleanFoodInput:string}}
+*/
+function parseHistoryDatePrefix_(userText) {
+var dateStr = getTodayDateString();
+var cleanFoodInput = String(userText || '');
+var yesterdayStr = Utilities.formatDate(new Date(Date.now() - 86400000), 'Asia/Taipei', 'yyyy-MM-dd');
+var dayBeforeYesterdayStr = Utilities.formatDate(new Date(Date.now() - 86400000 * 2), 'Asia/Taipei', 'yyyy-MM-dd');
+if (/^(?:補記|補錄|記錄|新增)?\s*昨天\s+/i.test(userText)) {
+return { targetMealDate: yesterdayStr, cleanFoodInput: userText.replace(/^(?:補記|補錄|記錄|新增)?\s*昨天\s+/i, '').trim() };
+} else if (/^(?:補記|補錄|記錄|新增)?\s*前天\s+/i.test(userText)) {
+return { targetMealDate: dayBeforeYesterdayStr, cleanFoodInput: userText.replace(/^(?:補記|補錄|記錄|新增)?\s*前天\s+/i, '').trim() };
+}
+var fullDateMatch = userText.match(/^(?:補記|補錄|記錄|新增)?\s*(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?\s+(.+)$/i);
+var shortDateMatch = userText.match(/^(?:補記|補錄|記錄|新增)?\s*(\d{1,2})[-/.月](\d{1,2})日?\s+(.+)$/i);
+if (fullDateMatch) {
+return {
+targetMealDate: fullDateMatch[1] + '-' + String(fullDateMatch[2]).padStart(2, '0') + '-' + String(fullDateMatch[3]).padStart(2, '0'),
+cleanFoodInput: fullDateMatch[4].trim()
+};
+} else if (shortDateMatch) {
+return {
+targetMealDate: new Date().getFullYear() + '-' + String(shortDateMatch[1]).padStart(2, '0') + '-' + String(shortDateMatch[2]).padStart(2, '0'),
+cleanFoodInput: shortDateMatch[3].trim()
+};
+}
+return { targetMealDate: dateStr, cleanFoodInput: cleanFoodInput };
+}
+
+/** 語言切換的回覆文字（共用，LINE 文字指令與平台指令同一寫法）。 */
+function platformLanguageSwitchReply_(lang, isEn) {
+if (lang === 'en') return '🌐 Language switched to English! 🐼✨';
+return '🌐 語言已成功切換為繁體中文！🐼✨';
+}
+
 // ========================================================
 // 6. 核心處理：文字 / 照片 / 語音（與 LINE 共用同一套邏輯）
 // ========================================================
@@ -877,19 +1214,61 @@ model_used: analysis.model_used || 'Gemini'
 
 /**
 * 處理文字指令（今日 / 建議吃什麼 / 喝水 / 體重 / 說明 / 我的id / 語言切換）。
-* @returns {boolean} true 表示已由指令處理完畢，false 表示不是指令，要走食物辨識
+* 回傳值：1 = 指令已處理且回覆已送達；-1 = 指令已處理但回覆傳送失敗
+* （呼叫端不應標記去重，讓平台重試）；false = 不是指令，要走食物辨識。
+* 舊呼叫端只用 truthiness 判斷是否為指令，1 / -1 皆為 truthy，相容。
+* 順序一律「先回覆、再寫日誌」，日誌寫入失敗不影響已送出的回覆。
+* @param {object} [msgCache] 一則訊息共用的快取 {todayLogsByDate, goals}，有給就不用重查 Gist
 */
-function handlePlatformTextCommand(ctx, userText, props, userGistId, githubPat, geminiApiKey, userLang, isEn) {
+function handlePlatformTextCommand(ctx, userText, props, userGistId, githubPat, geminiApiKey, userLang, isEn, msgCache) {
 const userId = ctx.userId;
 const text = String(userText || '').trim();
 const lower = text.toLowerCase();
 
+// 指令內所有傳送都走 trackSend_：記下是否有任何一次傳送失敗，供回傳值使用。
+// （舊行為：15 處 sendPlatformTextWithActions 的回傳值全被丟棄，長文斷在半路也看不出來。）
+var lastSendOk = true;
+function trackSend_(res) {
+if (!res || !res.success) lastSendOk = false;
+return res;
+}
+function cmdDone_() { return lastSendOk ? 1 : -1; }
+function cachedTodayLogs_(dateStr) {
+if (msgCache) {
+if (!msgCache.todayLogsByDate) msgCache.todayLogsByDate = {};
+if (!msgCache.todayLogsByDate[dateStr]) msgCache.todayLogsByDate[dateStr] = getTodayLogs(userId, dateStr, props, userGistId);
+return msgCache.todayLogsByDate[dateStr];
+}
+return getTodayLogs(userId, dateStr, props, userGistId);
+}
+function cachedGoals_() {
+if (msgCache) {
+if (!msgCache.goals) msgCache.goals = getUserGoals(userId, props, userGistId);
+return msgCache.goals;
+}
+return getUserGoals(userId, props, userGistId);
+}
+// 先回覆再寫日誌；日誌失敗只留 console.warn，不影響已送出的回覆。
+// output 會註明回覆是否真的送達（message_id / 分段數），不再只寫「 about to send」。
+function logAfterSend_(type, input, aiResult, output, sendRes) {
+try {
+if (typeof recordSystemLog === 'function') {
+var sentNote = (sendRes && sendRes.success)
+? '（已送達' + (sendRes.messageId ? '，id: ' + sendRes.messageId : '') + '）'
+: '（⚠️ 傳送失敗，未送達）';
+recordSystemLog(type, userId, input, aiResult, output + sentNote, ctx.platform);
+}
+} catch (logErr) {
+console.warn('⚠️ [平台] 寫系統日誌失敗 (回覆已送出，不影響用戶):', logErr);
+}
+}
+
 // 🆔 我的 ID
 if (text === '我的id' || text === '我的ID' || lower === 'my id' || lower === 'userid' || lower === 'uid') {
-sendPlatformTextWithActions(ctx, isEn
+trackSend_(sendPlatformTextWithActions(ctx, isEn
 ? '🆔 Your platform user ID:\n' + userId + '\n(Use it when asking the maintainer to look up your records.)'
-: '🆔 你的平台用戶 ID：\n' + userId + '\n（找維護者查紀錄時可以用這個 ID。）', props);
-return true;
+: '🆔 你的平台用戶 ID：\n' + userId + '\n（找維護者查紀錄時可以用這個 ID。）', props));
+return cmdDone_();
 }
 
 // 💡 說明：Messenger 掛快速回覆；WhatsApp 用選單列表訊息，失敗時退回按鈕 / 純文字
@@ -901,51 +1280,51 @@ const listRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), platformHelpTe
 { id: '喝水 500', title: '喝水 500', description: isEn ? 'Log 500ml water' : '記錄喝水 500ml' },
 { id: '體重', title: '體重', description: isEn ? 'Weight history' : '查看體重紀錄' },
 { id: '我的id', title: '我的id', description: isEn ? 'Show my user ID' : '查看平台用戶 ID' }
-], props);
+], props, ctx.tokens);
 if (!listRes || !listRes.success) {
-sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props);
+trackSend_(sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props));
+} else {
+trackSend_(listRes);
 }
 } else {
-sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props);
+trackSend_(sendPlatformTextWithActions(ctx, platformHelpText_(isEn, ctx.platform), props));
 }
-return true;
+return cmdDone_();
 }
 
 // 🌐 語言切換
 if (text === '中文' || lower === 'chinese') {
 if (typeof setUserLanguage === 'function') setUserLanguage(userId, 'zh', userGistId, githubPat, props);
-sendPlatformTextWithActions(ctx, '🌐 語言已成功切換為繁體中文！🐼✨', props);
-return true;
+trackSend_(sendPlatformTextWithActions(ctx, platformLanguageSwitchReply_('zh'), props));
+return cmdDone_();
 }
 if (text === 'English' || lower === 'english') {
 if (typeof setUserLanguage === 'function') setUserLanguage(userId, 'en', userGistId, githubPat, props);
-sendPlatformTextWithActions(ctx, '🌐 Language switched to English! 🐼✨', props);
-return true;
+trackSend_(sendPlatformTextWithActions(ctx, platformLanguageSwitchReply_('en'), props));
+return cmdDone_();
 }
 
 // 📊 今日總結
 if (text === '今日' || text === '今日總結' || text === '今天' || text === '總結' ||
 lower === 'today' || lower === 'summary' || lower === 'daily summary') {
-const todayLogs = getTodayLogs(userId, getTodayDateString(), props, userGistId);
-const goals = getUserGoals(userId, props, userGistId);
-let totCal = 0, totPro = 0, totWat = 0;
-todayLogs.forEach(function (l) { totCal += Number(l.calories) || 0; totPro += Number(l.protein) || 0; totWat += Number(l.water) || 0; });
-if (typeof recordSystemLog === 'function') {
-recordSystemLog('查詢總結', userId, text, '累計: ' + totCal + '卡 / ' + totPro + 'g蛋 / ' + totWat + 'ml水', '回傳今日總結 (共 ' + todayLogs.length + ' 餐 · 累計 ' + totCal + ' kcal · ' + totPro + 'g 蛋 · ' + totWat + 'ml 水)', ctx.platform);
-}
-sendPlatformDailySummary_(ctx, todayLogs, goals, isEn, props);
-return true;
+const todayLogs = cachedTodayLogs_(getTodayDateString());
+const goals = cachedGoals_();
+const totals = platformSumTotals_(todayLogs);
+const res = trackSend_(sendPlatformDailySummary_(ctx, todayLogs, goals, isEn, props));
+logAfterSend_('查詢總結', text, '累計: ' + totals.cal + '卡 / ' + totals.pro + 'g蛋 / ' + totals.wat + 'ml水',
+'回傳今日總結 (共 ' + todayLogs.length + ' 餐 · 累計 ' + totals.cal + ' kcal · ' + totals.pro + 'g 蛋 · ' + totals.wat + 'ml 水)', res);
+return cmdDone_();
 }
 
 // 🍽️ 建議吃什麼
 if (text === '建議吃什麼' || text === '吃什麼' || text === '下一餐' ||
 lower === 'what should i eat' || lower === 'what to eat' || lower === 'recommend') {
-const todayLogs = getTodayLogs(userId, getTodayDateString(), props, userGistId);
-const goals = getUserGoals(userId, props, userGistId);
+const todayLogs = cachedTodayLogs_(getTodayDateString());
+const goals = cachedGoals_();
 const persona = (typeof getUserPersona === 'function')? getUserPersona(userId, props, userGistId, githubPat): 'tsundere';
 const rec = getMealRecommendationWithAI(userId, todayLogs, goals, text, persona, userLang, props, geminiApiKey, userGistId, githubPat);
-sendPlatformTextWithActions(ctx, platformFormatRecommendation_(rec, isEn), props);
-return true;
+trackSend_(sendPlatformTextWithActions(ctx, platformFormatRecommendation_(rec, isEn), props));
+return cmdDone_();
 }
 
 // 💧 喝水（預設 500ml，可寫「喝水 300」）
@@ -965,17 +1344,17 @@ protein: 0,
 water: amount,
 comment: isEn? '💧 Fast Hydration Log': '💧 快速補水打卡'
 };
+// 先存檔再回覆：saveMealLog 以餐點 id upsert，3 分鐘內同一分鐘的喝水
+// 打卡會合併而非新增；重試不會重複記帳（見 02_Database.js saveMealLog）。
 saveMealLog(userId, meal, userGistId, githubPat, props);
-const todayLogs = getTodayLogs(userId, getTodayDateString(), props, userGistId);
-let totWat = 0;
-todayLogs.forEach(function (l) { totWat += Number(l.water) || 0;});
-if (typeof recordSystemLog === 'function') {
-recordSystemLog('快速喝水', userId, '喝水 ' + amount + 'ml', '+' + amount + 'ml', '回傳補水文字：已記錄補水 +' + amount + 'ml (今日累計 ' + totWat + 'ml)', ctx.platform);
-}
-sendPlatformTextWithActions(ctx, isEn
+const todayLogs = cachedTodayLogs_(getTodayDateString());
+const totWat = platformSumTotals_(todayLogs).wat;
+const res = trackSend_(sendPlatformTextWithActions(ctx, isEn
 ? '💧 Logged +' + amount + 'ml of water! Today\'s total: ' + totWat + 'ml. Keep going! 🐼'
-: '💧 已記錄補水 +' + amount + 'ml！今日累計喝水 ' + totWat + 'ml，繼續加油！🐼', props);
-return true;
+: '💧 已記錄補水 +' + amount + 'ml！今日累計喝水 ' + totWat + 'ml，繼續加油！🐼', props));
+logAfterSend_('快速喝水', '喝水 ' + amount + 'ml', '+' + amount + 'ml',
+'回傳補水文字：已記錄補水 +' + amount + 'ml (今日累計 ' + totWat + 'ml)', res);
+return cmdDone_();
 }
 
 // ⚖️ 體重（「體重 65」、「65kg」、「體重65公斤」）
@@ -985,41 +1364,67 @@ if (weightMatch) {
 const weight = Number(weightMatch[1]);
 if (weight > 20 && weight < 300) {
 saveWeightLog(userId, weight, getTodayDateString(), userGistId, githubPat, props);
-if (typeof recordSystemLog === 'function') {
-recordSystemLog('體重紀錄', userId, '體重 ' + weight + 'kg', weight + 'kg', '已記錄體重', ctx.platform);
-}
-sendPlatformTextWithActions(ctx, isEn
+const res = trackSend_(sendPlatformTextWithActions(ctx, isEn
 ? '⚖️ Weight logged: ' + weight + ' kg. Keep it up! 🐼'
-: '⚖️ 已記錄體重：' + weight + ' 公斤，繼續加油！🐼', props);
-return true;
+: '⚖️ 已記錄體重：' + weight + ' 公斤，繼續加油！🐼', props));
+logAfterSend_('體重紀錄', '體重 ' + weight + 'kg', weight + 'kg', '已記錄體重', res);
+return cmdDone_();
 }
 }
 if (text === '體重' || lower === 'weight') {
 const history = (typeof getUserWeightHistory === 'function')
 ? getUserWeightHistory(userId, 7, props, userGistId): [];
 if (!history || history.length === 0) {
-sendPlatformTextWithActions(ctx, isEn
+trackSend_(sendPlatformTextWithActions(ctx, isEn
 ? '⚖️ No weight records yet. Send e.g. "體重 65" to log your weight.'
-: '⚖️ 還沒有體重紀錄，輸入「體重 65」就可以記錄囉！', props);
+: '⚖️ 還沒有體重紀錄，輸入「體重 65」就可以記錄囉！', props));
 } else {
 const lines = history.slice(0, 7).map(function (w) {
 return '· ' + (w.date || '') + '：' + w.weight + ' 公斤';
 });
-sendPlatformTextWithActions(ctx, (isEn? '⚖️ Recent weight records:\n': '⚖️ 最近體重紀錄：\n') + lines.join('\n'), props);
+trackSend_(sendPlatformTextWithActions(ctx, (isEn? '⚖️ Recent weight records:\n': '⚖️ 最近體重紀錄：\n') + lines.join('\n'), props));
 }
-return true;
+return cmdDone_();
 }
 
 return false;
 }
-
 /**
 * 處理一則已正規化的訊息（文字 / 照片 / 語音）。
+* @returns {boolean} true = 回覆已成功送達（呼叫端可標記去重）；
+* false = 未送達或未處理（呼叫端不標記，讓平台重試）。
+* 餐點寫入在回覆之前：saveMealLog 以餐點 id（= 事件時間戳）upsert，
+* 重試不會重複記帳；回覆失敗時重試只會重送確認，不會重複記帳。
 */
 function handlePlatformMessage(ctx, props, geminiApiKey, githubPat) {
 const userId = ctx.userId;
 const platformLabel = ctx.platform === 'messenger' ? 'Messenger'
   : ctx.platform === 'telegram' ? 'Telegram' : 'WhatsApp';
+
+// 一則訊息共用的快取：todayLogs / goals 在同一則訊息內只查一次 Gist，
+// 不再像以前每分支各查一次（每個都是 Gist 讀取）。
+const msgCache = { todayLogsByDate: {}, goals: null };
+function cachedTodayLogs_(dateStr) {
+if (!msgCache.todayLogsByDate[dateStr]) msgCache.todayLogsByDate[dateStr] = getTodayLogs(userId, dateStr, props, userGistId);
+return msgCache.todayLogsByDate[dateStr];
+}
+function cachedGoals_() {
+if (!msgCache.goals) msgCache.goals = getUserGoals(userId, props, userGistId);
+return msgCache.goals;
+}
+// 先回覆再寫日誌；日誌失敗不影響已送出的回覆。
+function logAfterSend_(type, input, aiResult, output, sendRes) {
+try {
+if (typeof recordSystemLog === 'function') {
+var sentNote = (sendRes && sendRes.success)
+? '（已送達' + (sendRes.messageId ? '，id: ' + sendRes.messageId : '') + '）'
+: '（⚠️ 傳送失敗，未送達）';
+recordSystemLog(type, userId, input, aiResult, output + sentNote, platformLabel);
+}
+} catch (logErr) {
+console.warn('⚠️ [' + platformLabel + '] 寫系統日誌失敗 (回覆已送出，不影響用戶):', logErr);
+}
+}
 
 // 🔗 自動取得或建立該用戶專屬 Gist（與 LINE 相同機制，key 以 FB:/WA: 前綴區分）
 let userGistId = '';
@@ -1028,6 +1433,12 @@ try {
 userGistId = getOrCreateUserGist(userId, githubPat, props);
 } catch (gistErr) {
 console.warn('⚠️ [' + platformLabel + '] 取得使用者 Gist 失敗:', gistErr);
+// 雲端同步拿不到時不假裝一切正常：直接告知用戶、回傳 false（不標記去重），
+// 讓平台重試有機會拿到 Gist 後再正常處理。
+var gistRes = sendPlatformText(ctx, isEn
+? '☁️ Sorry, cloud sync is temporarily unavailable. Please try again in a bit!'
+: '☁️ 抱歉，雲端同步暫時無法使用，請稍後再試一次！', props);
+return !!(gistRes && gistRes.success);
 }
 }
 
@@ -1043,142 +1454,117 @@ if (ctx.audioBase64) {
 try {
 const transcribed = transcribeAudioWithGemini(ctx.audioBase64, ctx.audioContentType || 'audio/mp4', geminiApiKey);
 if (!transcribed ||!String(transcribed).trim()) {
-sendPlatformText(ctx, isEn
+var noVoiceRes = sendPlatformText(ctx, isEn
 ? "🎙️ Sorry, Panda Coach couldn't hear that clearly. Please try speaking again or send text directly! 🐼"
 : '🎙️ 抱歉，熊貓教練沒有聽清楚您的語音內容～請再說一次，或直接輸入文字記錄喔！🐼✨', props);
-return;
+return !!(noVoiceRes && noVoiceRes.success);
 }
 userText = String(transcribed).trim();
+try {
 if (typeof recordSystemLog === 'function') {
 recordSystemLog('語音辨識', userId, '語音轉錄：「' + userText + '」', '', '語音轉錄成功，自動執行對應功能', platformLabel);
 }
+} catch (logErr) {
+console.warn('⚠️ [' + platformLabel + '] 語音轉錄日誌寫入失敗:', logErr);
+}
 } catch (audioErr) {
 console.error('🚨 [' + platformLabel + '] 語音辨識失敗:', audioErr);
-sendPlatformText(ctx, isEn
+var audioErrRes = sendPlatformText(ctx, isEn
 ? '🎙️ Sorry, voice recognition failed. Please try again or send text directly!'
 : '🎙️ 抱歉，語音辨識失敗了，請再試一次或直接輸入文字喔！', props);
-return;
+return !!(audioErrRes && audioErrRes.success);
 }
 }
 
-// 📸 照片：Gemini 辨識 -> 存檔 -> 純文字確認
+// 📸 照片：Gemini 辨識 -> 存檔 -> 純文字確認（先回覆、再寫日誌）
 if (ctx.imageBase64) {
 try {
-const analysis = analyzeMealWithGemini(ctx.imageBase64, geminiApiKey, userId, props, userGistId, githubPat, 15000);
-const goals = getUserGoals(userId, props, userGistId);
-if (goals.fasting_enabled && typeof isOutsideEatingWindow === 'function' &&
-isOutsideEatingWindow(new Date(), goals.fasting_start, goals.fasting_end)) {
-const notice = isEn
-? '\n\n⏰ Notice: You\'re outside your eating window (' + goals.fasting_start + '~' + goals.fasting_end + '). This meal broke your fast!'
-: '\n\n⏰ 提醒：目前為斷食時段（設定窗口 ' + goals.fasting_start + ' ~ ' + goals.fasting_end + '），此餐已打破斷食喔！';
-analysis.panda_comment = (analysis.panda_comment || '') + notice;
-}
+const analysis = analyzeMealWithGemini(ctx.imageBase64, geminiApiKey, userId, props, userGistId, githubPat, PLATFORM_AI_BUDGET_MS);
+const goals = cachedGoals_();
+platformAppendFastingNotice_(analysis, goals, isEn);
 const meal = platformBuildMeal_(analysis, timestampMs, dateStr, timeStr, isEn);
 if (ctx.imageCaption) meal.comment = (meal.comment || '') + '（' + ctx.imageCaption + '）';
 saveMealLog(userId, meal, userGistId, githubPat, props);
 try {
 const cache = CacheService.getScriptCache();
 cache.put('LAST_CARD_MEAL_' + userId, String(meal.id || meal.timestamp), 900);
-} catch (cErr) {}
-const todayLogs = getTodayLogs(userId, dateStr, props, userGistId);
-if (typeof recordSystemLog === 'function') {
-recordSystemLog('照片辨識', userId, '傳送照片', '[' + (analysis.model_used || 'Gemini') + '] ' + analysis.dish_name + ' (' + analysis.calories + '卡 / ' + analysis.protein + 'g蛋)', '回傳文字確認卡片：' + analysis.calories + ' kcal', platformLabel);
+} catch (cErr) {
+console.warn('⚠️ [' + platformLabel + '] LAST_CARD_MEAL 快取寫入失敗:', cErr);
 }
-sendPlatformTextWithActions(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
+const todayLogs = cachedTodayLogs_(dateStr);
+const sendRes = sendPlatformTextWithActions(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
+logAfterSend_('照片辨識', '傳送照片', '[' + (analysis.model_used || 'Gemini') + '] ' + analysis.dish_name + ' (' + analysis.calories + '卡 / ' + analysis.protein + 'g蛋)',
+'回傳文字確認卡片：' + analysis.calories + ' kcal', sendRes);
+return !!(sendRes && sendRes.success);
 } catch (imgErr) {
 console.error('🚨 [' + platformLabel + '] 照片辨識失敗:', imgErr);
-sendPlatformText(ctx, isEn
+var imgErrRes = sendPlatformText(ctx, isEn
 ? '⚠️ Sorry, I could not analyze that photo. Please try again!'
 : '⚠️ 抱歉，照片辨識失敗了，請再傳一次看看！', props);
+return !!(imgErrRes && imgErrRes.success);
 }
-return;
 }
 
-if (!userText) return;
+if (!userText) return false;
 
-// 📅 歷史日期補記前綴（與 LINE 相同寫法：補記 昨天 / 補記 9/7 / 補記 2026-09-07）
-let targetMealDate = dateStr;
-let cleanFoodInput = userText;
-const yesterdayStr = Utilities.formatDate(new Date(Date.now() - 86400000), 'Asia/Taipei', 'yyyy-MM-dd');
-const dayBeforeYesterdayStr = Utilities.formatDate(new Date(Date.now() - 86400000 * 2), 'Asia/Taipei', 'yyyy-MM-dd');
-if (/^(?:補記|補錄|記錄|新增)?\s*昨天\s+/i.test(userText)) {
-targetMealDate = yesterdayStr;
-cleanFoodInput = userText.replace(/^(?:補記|補錄|記錄|新增)?\s*昨天\s+/i, '').trim();
-} else if (/^(?:補記|補錄|記錄|新增)?\s*前天\s+/i.test(userText)) {
-targetMealDate = dayBeforeYesterdayStr;
-cleanFoodInput = userText.replace(/^(?:補記|補錄|記錄|新增)?\s*前天\s+/i, '').trim();
-} else {
-const fullDateMatch = userText.match(/^(?:補記|補錄|記錄|新增)?\s*(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?\s+(.+)$/i);
-const shortDateMatch = userText.match(/^(?:補記|補錄|記錄|新增)?\s*(\d{1,2})[-/.月](\d{1,2})日?\s+(.+)$/i);
-if (fullDateMatch) {
-targetMealDate = fullDateMatch[1] + '-' + String(fullDateMatch[2]).padStart(2, '0') + '-' + String(fullDateMatch[3]).padStart(2, '0');
-cleanFoodInput = fullDateMatch[4].trim();
-} else if (shortDateMatch) {
-targetMealDate = new Date().getFullYear() + '-' + String(shortDateMatch[1]).padStart(2, '0') + '-' + String(shortDateMatch[2]).padStart(2, '0');
-cleanFoodInput = shortDateMatch[3].trim();
-}
-}
+// 📅 歷史日期補記前綴（與 LINE 共用 parseHistoryDatePrefix_：補記 昨天 / 補記 9/7 / 補記 2026-09-07）
+const datePrefix = parseHistoryDatePrefix_(userText);
+let targetMealDate = datePrefix.targetMealDate;
+let cleanFoodInput = datePrefix.cleanFoodInput;
 
 // 💬 指令先行（今日 / 建議吃什麼 / 喝水 / 體重 / 說明 / 我的id / 語言）
 // 指令分派以前不在任何 try/catch 裡：getTodayLogs / getUserGoals 拋出例外時，
 // 整則訊息會直接掉進外層 catch，備援回覆又可能跟著失敗而完全靜默。
 // 現在指令層自己接住例外，立即回一則簡短錯誤訊息給使用者。
 try {
-if (handlePlatformTextCommand(ctx, cleanFoodInput, props, userGistId, githubPat, geminiApiKey, userLang, isEn)) {
-return;
-}
+var cmdRes = handlePlatformTextCommand(ctx, cleanFoodInput, props, userGistId, githubPat, geminiApiKey, userLang, isEn, msgCache);
+if (cmdRes !== false) return cmdRes === 1;
 } catch (cmdErr) {
 console.error('🚨 [' + platformLabel + '] 指令處理失敗:', cmdErr);
-sendPlatformText(ctx, isEn
+var cmdErrRes = sendPlatformText(ctx, isEn
 ? '⚠️ Sorry, something went wrong while processing that command. Please try again!'
 : '⚠️ 抱歉，處理這個指令時發生問題，請再試一次！', props);
-return;
+return !!(cmdErrRes && cmdErrRes.success);
 }
 
 // 🍽️ 其餘文字：Gemini 判斷是否為食物，是就記錄，否就回覆對話
 try {
-const analysis = parseTextWithGemini(cleanFoodInput || userText, geminiApiKey, userId, props, userGistId, githubPat, 15000);
+const analysis = parseTextWithGemini(cleanFoodInput || userText, geminiApiKey, userId, props, userGistId, githubPat, PLATFORM_AI_BUDGET_MS);
 if (analysis.is_food === false) {
 const defaultReply = isEn
 ? "Hello! I am your AI Panda Nutrition Coach 🐼. Send me a meal photo or type a food name anytime, and I'll calculate calories and nutrients for you!"
 : '哈囉！我是您的 AI 熊貓飲食教練 🐼，隨時傳送餐點照片或輸入食物名稱，我來幫您計算熱量與記錄！';
 let finalReply = analysis.reply || defaultReply;
 if (isEn && /[\u4e00-\u9fa5]/.test(finalReply)) finalReply = defaultReply;
-if (typeof recordSystemLog === 'function') {
-recordSystemLog('日常對話', userId, userText, '非食物訊息', '回傳文字：' + finalReply.slice(0, 120), platformLabel);
-}
-sendPlatformTextWithActions(ctx, finalReply, props);
-return;
+const chatRes = sendPlatformTextWithActions(ctx, finalReply, props);
+logAfterSend_('日常對話', userText, '非食物訊息', '回傳文字：' + finalReply.slice(0, 120), chatRes);
+return !!(chatRes && chatRes.success);
 }
 
-const goals = getUserGoals(userId, props, userGistId);
-if (goals.fasting_enabled && typeof isOutsideEatingWindow === 'function' &&
-isOutsideEatingWindow(new Date(), goals.fasting_start, goals.fasting_end)) {
-const notice = isEn
-? '\n\n⏰ Notice: You\'re outside your eating window (' + goals.fasting_start + '~' + goals.fasting_end + '). This meal broke your fast!'
-: '\n\n⏰ 提醒：目前為斷食時段（設定窗口 ' + goals.fasting_start + ' ~ ' + goals.fasting_end + '），此餐已打破斷食喔！';
-analysis.panda_comment = (analysis.panda_comment || '') + notice;
-}
+const goals = cachedGoals_();
+platformAppendFastingNotice_(analysis, goals, isEn);
 const mealTime = (targetMealDate === dateStr)? timeStr: '12:00';
 const meal = platformBuildMeal_(analysis, timestampMs, targetMealDate, mealTime, isEn);
 try {
 const cache = CacheService.getScriptCache();
 cache.put('LAST_CARD_MEAL_' + userId, String(meal.id || meal.timestamp), 900);
-} catch (cErr) {}
-saveMealLog(userId, meal, userGistId, githubPat, props);
-const todayLogs = getTodayLogs(userId, targetMealDate, props, userGistId);
-if (typeof recordSystemLog === 'function') {
-recordSystemLog('文字辨識', userId, userText, '[' + (analysis.model_used || 'Gemini') + '] ' + analysis.dish_name + ' (' + analysis.calories + '卡 / ' + analysis.protein + 'g蛋)', '回傳文字確認：' + analysis.calories + ' kcal', platformLabel);
+} catch (cErr) {
+console.warn('⚠️ [' + platformLabel + '] LAST_CARD_MEAL 快取寫入失敗:', cErr);
 }
-sendPlatformTextWithActions(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
+saveMealLog(userId, meal, userGistId, githubPat, props);
+const todayLogs = cachedTodayLogs_(targetMealDate);
+const sendRes = sendPlatformTextWithActions(ctx, platformFormatMealConfirm_(meal, todayLogs, goals, isEn), props);
+logAfterSend_('文字辨識', userText, '[' + (analysis.model_used || 'Gemini') + '] ' + analysis.dish_name + ' (' + analysis.calories + '卡 / ' + analysis.protein + 'g蛋)',
+'回傳文字確認：' + analysis.calories + ' kcal', sendRes);
+return !!(sendRes && sendRes.success);
 } catch (err) {
 console.error('🚨 [' + platformLabel + '] 文字處理失敗:', err);
-sendPlatformText(ctx, isEn
+var errRes = sendPlatformText(ctx, isEn
 ? '⚠️ Sorry, something went wrong while processing that. Please try again!'
 : '⚠️ 抱歉，處理這則訊息時發生問題，請再試一次！', props);
+return !!(errRes && errRes.success);
 }
 }
-
 // ========================================================
 // 7. 入口：由 doPost(e) 在 LINE 區段之前呼叫
 // ========================================================
@@ -1191,33 +1577,59 @@ sendPlatformText(ctx, isEn
 */
 function handlePlatformEvents(data, props, geminiApiKey, githubPat) {
 if (!data ||!data.object) return false;
+if (!props) props = PropertiesService.getScriptProperties();
+// Token 一則 webhook 只讀一次（platformTokens_），放進每個 ctx.tokens 向下傳，
+// 各傳送 / 下載函式優先用它，不再每處重讀 Script Properties。
+const tokens = platformTokens_(props);
 let events = [];
 if (data.object === 'page') {
 events = normalizeMessengerEvents(data, props);
 } else if (data.object === 'whatsapp_business_account') {
-events = normalizeWhatsAppEvents(data, props);
+events = normalizeWhatsAppEvents(data, props, tokens);
 } else {
 return false;
 }
-if (!props) props = PropertiesService.getScriptProperties();
 events.forEach(function (ctx) {
+ctx.tokens = tokens;
 try {
 if (platformEventSeen_(ctx.platform, ctx.rawId)) {
 console.warn('⚠️ [平台重試防護] 重複事件已略過：' + ctx.platform + ' / ' + ctx.rawId);
 return;
 }
+// 媒體下載失敗（照片 / 語音已重試仍拿不到檔）：不是「沒有內容」，
+// 要回覆用戶請重傳，不可靜默跳過（舊行為：無文字無圖片 → 直接 return 丟棄）。
+if (ctx.mediaFailed && !ctx.text && !ctx.imageBase64 && !ctx.audioBase64) {
+const mediaRes = sendPlatformText(ctx, ctx.platform === 'messenger'
+? '⚠️ Sorry, I could not download that photo / voice message. Please send it again!'
+: '⚠️ 抱歉，照片 / 語音下載失敗了，請再傳一次看看！', props);
+if (mediaRes && mediaRes.success) platformEventMarkSeen_(ctx.platform, ctx.rawId);
+return;
+}
 // 沒有任何內容的事件（例如只有已讀回條）直接跳過
 if (!ctx.text &&!ctx.imageBase64 &&!ctx.audioBase64) return;
-handlePlatformMessage(ctx, props, geminiApiKey, githubPat);
-// 只有處理完成（回覆已發送）才標記已處理；中途失敗不標記，
-// Meta 重試時才能再跑一次，而不是被去重快取吞掉。
+// handlePlatformMessage 回傳是否真的把回覆送達；只有送達才標記已處理。
+// 傳送失敗、AI 失敗、Gist 失敗一律不標記，Meta 重試時才能再跑一次，
+// 而不是被去重快取吞掉（舊行為：無論成功失敗都標記）。
+var sent = false;
+try {
+sent = handlePlatformMessage(ctx, props, geminiApiKey, githubPat);
+} catch (msgErr) {
+console.error('🚨 [平台訊息處理例外] ' + ctx.platform + ' / ' + ctx.userId + ':', msgErr);
+sent = false;
+}
+if (sent) {
 platformEventMarkSeen_(ctx.platform, ctx.rawId);
+} else {
+console.warn('⚠️ [平台重試防護] 回覆未送達，不標記去重，等待平台重試：' + ctx.platform + ' / ' + ctx.rawId);
+}
 } catch (err) {
 console.error('🚨 [平台事件處理失敗] ' + ctx.platform + ' / ' + ctx.userId + ':', err);
 try {
 const fb = sendPlatformText(ctx, '⚠️ 抱歉，處理這則訊息時發生問題，請再試一次！', props);
 if (fb && fb.success) platformEventMarkSeen_(ctx.platform, ctx.rawId);
-} catch (sendErr) {}
+} catch (sendErr) {
+console.warn('⚠️ [平台事件處理失敗] 備援回覆也失敗:', sendErr);
+}
 }
 });
 return true;

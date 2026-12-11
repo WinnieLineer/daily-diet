@@ -34,3 +34,6 @@ dist-ssr
 scratch/
 gas_backup/
 .clasprc.json
+
+# Temporary GAS helper scripts (may contain secrets) - never commit
+gas/Temp*.gs

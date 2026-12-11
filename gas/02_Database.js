@@ -9,12 +9,19 @@
 // 🗂️ 使用者快取層 (User Cache Layer) — 2026-12-10 遷移
 // ========================================================
 // 使用者設定 / 收藏 / 體重 / 排便紀錄不再寫入 Script Properties，
-// 改用 CacheService (6 小時 TTL) 當快取，GitHub Gist 仍是唯一真相來源。
-// 讀取順序：Cache → 舊版 Properties (一次性讀取並回填 Cache) → Gist。
-// 遷移後 Script Properties 只保留：設定/金鑰、USER_GIST_ (Gist 指標，
-// verifyGistOwnership 所有權校驗會掃描它)、DIET_LOGS_ 當日快取
-// (已有 48 小時自動清理)、USER_NAME_ (LINE 暱稱快取，Code.js 的
-// fixPoisonedUserNames 會掃描它)、系統日誌槽、AI_QUOTA_。
+// 改用 CacheService 當快取，GitHub Gist 仍是唯一真相來源。
+// 讀取順序：Cache → Gist（2026-12-11 已移除舊版 Properties 回填分支，
+// 遷移已完成；各 getter 仍有 Gist 回填路徑，不會遺失資料）。
+// 使用者快取 TTL：一般設定 6 小時；跨管道共用資料（目標/收藏/體重/
+// 排便合併設定 USER_SETTINGS_）為 10 分鐘（CROSS_CHANNEL_CACHE_TTL_SECONDS），
+// Web 端編輯最遲 10 分鐘內在 LINE 可見。
+// Script Properties 實際仍保留的 key（不只設定/金鑰）：USER_GIST_（Gist 指標）、
+// DIET_LOGS_ 當日快取（48 小時自動清理；>8KB 時改放 CacheService，見 writeDietLogsProp_）、
+// USER_NAME_（LINE 暱稱快取）、SYS_LOG_SLOT_0..14 + SYSTEM_RECENT_LOGS + SYS_LOG_SEQ
+//（系統日誌）、AI_QUOTA_YYYY-MM-DD、RPM_BACKUP_WINDOW（RPM 備援視窗，僅 Cache
+// miss 時寫）、AI_EXHAUSTED_YYYY-MM-DD（今日熔斷模型）、FOUNDER_SUPPORTERS_MAP、
+// LOG_SHEET_ID（為空時不寫 Sheet，見 recordSystemLog）、GIST_LOGS_PERM_PURGED、
+// CLEAN_EXPIRED_DIET_LOGS_LOCK（Cache）、AI_QUOTA_PURGE_YYYY-MM-DD（Cache 防抖）。
 // 注意：CacheService 單值上限 100KB，本層只放小字串與 ≤30 筆的陣列。
 var USER_CACHE_TTL_SECONDS = 6 * 3600;
 
@@ -25,14 +32,9 @@ function userCacheGet_(key) {
     var v = cache.get(key);
     if (v !== null && v !== undefined) return v;
   } catch (e) {}
-  // 舊版相容：第一次讀不到 Cache 時，讀一次舊 Properties 並回填 Cache
-  try {
-    var legacy = PropertiesService.getScriptProperties().getProperty(key);
-    if (legacy !== null && legacy !== undefined) {
-      try { CacheService.getScriptCache().put(key, legacy, USER_CACHE_TTL_SECONDS); } catch (e2) {}
-      return legacy;
-    }
-  } catch (e3) {}
+  // 2026-12-11 Track B：已移除舊版 Properties 回填分支。2026-12-10 遷移已完成，
+  // 舊 key 不應再存在；每次冷 miss 多一次 Properties 讀取是保證浪費。
+  // 各 getter 讀不到 Cache 時本來就會走 Gist 回填，不會遺失資料。
   return null;
 }
 
@@ -52,6 +54,17 @@ function userCachePutJson_(key, value) {
   try { CacheService.getScriptCache().put(key, JSON.stringify(value), USER_CACHE_TTL_SECONDS); } catch (e) {}
 }
 
+// 跨管道共用資料專用短 TTL（目標/收藏/體重/排便）：Web 端編輯最遲 10 分鐘內在 LINE 可見。
+var CROSS_CHANNEL_CACHE_TTL_SECONDS = 600;
+function userCachePutWithTtl_(key, value, ttlSeconds) {
+  if (!key) return;
+  try { CacheService.getScriptCache().put(key, String(value), ttlSeconds || USER_CACHE_TTL_SECONDS); } catch (e) {}
+}
+function userCachePutJsonWithTtl_(key, value, ttlSeconds) {
+  if (!key) return;
+  try { CacheService.getScriptCache().put(key, JSON.stringify(value), ttlSeconds || USER_CACHE_TTL_SECONDS); } catch (e) {}
+}
+
 // 刪除使用者資料時使用：同時清除 Cache 與舊版 Properties 殘留 key
 function userCacheRemove_(key) {
   if (!key) return;
@@ -66,19 +79,78 @@ function userCacheRemove_(key) {
 // getTodayLogs 原本各打一次 GitHub Gist GET（同一份
 // daily-diet-backup.json），循序累加很容易超過 Meta webhook 約 20 秒
 // 的等待時間，導致「今日」這類指令逾時無回覆。
-// 此快取把同一份備份在記憶體內共用 60 秒：同一個 gistId 在 60 秒內
-// 只打一次 API，之後的讀取直接用快取。60 秒過期後自動重抓，
-// 所以跨訊息不會讀到超過 60 秒的舊資料；寫入（PATCH Gist）不走此快取。
-// 注意：呼叫端只讀取回傳的 backupData，不可原地修改它。
+// 此快取把同一份備份共用 60 秒：同一個 gistId 在 60 秒內只打一次 API。
+// 2026-12-11 Track B：由檔案全域物件改為 CacheService（key
+// GIST_BACKUP_<gistId>，TTL 60 秒）+ 記憶體 L1，冷啟動/多執行個體
+// 共用同一份快取；並以 LockService.tryLock 做 single-flight，
+// 搶不到鎖時仍直接抓取（正確性優先）。寫入一律走 patchUserGist_，
+// PATCH 成功後立即更新此快取，讀取不再拿到寫前舊資料。
+// 注意：呼叫端只讀取回傳的 backupData，不可原地修改它
+//（patchUserGist_ 內部會先深拷貝再交給 mutator）。
 var GIST_BACKUP_CACHE_TTL_MS = 60 * 1000;
 var GIST_BACKUP_CACHE_ = {};
 
-function getUserGistBackupData_(gistId, pat) {
-  if (!gistId || !pat) return null;
+function gistCacheKey_(gistId) { return 'GIST_BACKUP_' + gistId; }
+
+function updateGistBackupCache_(gistId, data) {
+  if (!gistId || !data) return;
+  GIST_BACKUP_CACHE_[gistId] = { fetchedAt: Date.now(), data: data };
+  try {
+    var json = JSON.stringify(data);
+    if (json.length <= 95000) { // CacheService 單值上限 100KB，超過只留記憶體 L1
+      CacheService.getScriptCache().put(gistCacheKey_(gistId), json, 60);
+    }
+  } catch (e) {}
+}
+
+function invalidateGistBackupCache_(gistId) {
+  if (!gistId) return;
+  try { delete GIST_BACKUP_CACHE_[gistId]; } catch (e) {}
+  try { CacheService.getScriptCache().remove(gistCacheKey_(gistId)); } catch (e) {}
+}
+
+// 讀取 Gist 備份原始結果。ok=false 表示 GET 失敗（非 200/例外），
+// 此時 backupData 為 null，呼叫端絕不可拿預設空物件去 PATCH（會洗掉整份資料）。
+function readUserGistRaw_(gistId, pat, opts) {
+  if (!gistId || !pat) return { ok: false, backupData: null };
+  opts = opts || {};
   var now = Date.now();
   var cached = GIST_BACKUP_CACHE_[gistId];
   if (cached && (now - cached.fetchedAt) < GIST_BACKUP_CACHE_TTL_MS) {
-    return cached.data;
+    return { ok: true, backupData: cached.data };
+  }
+  try {
+    var raw = CacheService.getScriptCache().get(gistCacheKey_(gistId));
+    if (raw) {
+      var parsedCache = JSON.parse(raw);
+      GIST_BACKUP_CACHE_[gistId] = { fetchedAt: now, data: parsedCache };
+      return { ok: true, backupData: parsedCache };
+    }
+  } catch (e) {}
+  var lock = null;
+  var haveLock = false;
+  if (!opts.lockHeld) {
+    try {
+      lock = LockService.getScriptLock();
+      haveLock = lock.tryLock(2000);
+      if (haveLock) {
+        // 拿到鎖後再檢查一次快取（single-flight：等鎖期間可能已有別人寫入）
+        var c2 = GIST_BACKUP_CACHE_[gistId];
+        if (c2 && (Date.now() - c2.fetchedAt) < GIST_BACKUP_CACHE_TTL_MS) {
+          try { lock.releaseLock(); } catch (e2) {}
+          return { ok: true, backupData: c2.data };
+        }
+        try {
+          var raw2 = CacheService.getScriptCache().get(gistCacheKey_(gistId));
+          if (raw2) {
+            var p2 = JSON.parse(raw2);
+            GIST_BACKUP_CACHE_[gistId] = { fetchedAt: Date.now(), data: p2 };
+            try { lock.releaseLock(); } catch (e3) {}
+            return { ok: true, backupData: p2 };
+          }
+        } catch (e4) {}
+      }
+    } catch (e5) { haveLock = false; }
   }
   try {
     var gistUrl = 'https://api.github.com/gists/' + gistId;
@@ -86,17 +158,255 @@ function getUserGistBackupData_(gistId, pat) {
       headers: { 'Authorization': 'Bearer ' + pat, 'Accept': 'application/vnd.github+json' },
       muteHttpExceptions: true
     });
-    if (getRes.getResponseCode() !== 200) return null;
+    if (getRes.getResponseCode() !== 200) return { ok: false, backupData: null };
     var parsed = JSON.parse(getRes.getContentText());
     var content = parsed.files && parsed.files['daily-diet-backup.json'] && parsed.files['daily-diet-backup.json'].content;
-    if (!content) return null;
-    var backupData = JSON.parse(content);
-    GIST_BACKUP_CACHE_[gistId] = { fetchedAt: now, data: backupData };
-    return backupData;
+    var backupData = {};
+    if (content) {
+      try { backupData = JSON.parse(content); } catch (e6) { return { ok: false, backupData: null }; }
+    }
+    updateGistBackupCache_(gistId, backupData);
+    return { ok: true, backupData: backupData };
   } catch (e) {
     console.warn('從 Gist 讀取備份失敗:', e);
-    return null;
+    return { ok: false, backupData: null };
+  } finally {
+    if (haveLock) { try { lock.releaseLock(); } catch (e7) {} }
   }
+}
+
+function getUserGistBackupData_(gistId, pat, opts) {
+  var r = readUserGistRaw_(gistId, pat, opts);
+  return r.ok ? r.backupData : null;
+}
+
+// ========================================================
+// 🛡️ Gist 寫入共用 helper（所有 GET→改→PATCH 必經此處）
+// ========================================================
+// patchUserGist_(gistId, pat, mutator, options)
+//   - 內部持 LockService 鎖（options.lockHeld=true 時假設呼叫端已持鎖，
+//     避免巢狀鎖），以共用快取讀取，mutator 在深拷貝上修改，
+//     mutator 回傳 false 表示中止（不 PATCH），PATCH 成功後立即更新快取。
+//   - 讀取失敗時絕不 PATCH（避免以空物件洗掉整份 Gist）。
+//   - 回傳 { ok, data?, error?, aborted? }；失敗只回傳狀態，不拋例外。
+function patchUserGist_(gistId, pat, mutator, options) {
+  if (!gistId || !pat || typeof mutator !== 'function') return { ok: false, error: 'bad-args' };
+  options = options || {};
+  var lock = null;
+  var haveLock = false;
+  if (!options.lockHeld) {
+    try {
+      lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      haveLock = true;
+    } catch (e) {
+      console.warn('patchUserGist_ 取鎖逾時，仍繼續寫入（可能與其他寫入競速）:', e);
+    }
+  }
+  try {
+    var read = readUserGistRaw_(gistId, pat, { lockHeld: true });
+    if (!read.ok) return { ok: false, error: 'read-failed' };
+    var data;
+    try { data = JSON.parse(JSON.stringify(read.backupData || {})); }
+    catch (e2) { data = read.backupData || {}; }
+    if (!data || typeof data !== 'object') data = {};
+    if (!Array.isArray(data.dietLogs)) data.dietLogs = [];
+    if (!Array.isArray(data.weightLogs)) data.weightLogs = [];
+    if (!Array.isArray(data.poopLogs)) data.poopLogs = [];
+    if (!Array.isArray(data.settings)) data.settings = [];
+    if (!Array.isArray(data.favorites)) data.favorites = [];
+    var go = mutator(data);
+    if (go === false) return { ok: false, aborted: true };
+    var gistUrl = 'https://api.github.com/gists/' + gistId;
+    var patchRes = UrlFetchApp.fetch(gistUrl, {
+      method: 'patch',
+      headers: { 'Authorization': 'Bearer ' + pat, 'Content-Type': 'application/json' },
+      payload: JSON.stringify({
+        files: { 'daily-diet-backup.json': { content: JSON.stringify(data, null, 2) } }
+      }),
+      muteHttpExceptions: true
+    });
+    if (patchRes.getResponseCode() !== 200) {
+      console.warn('寫入 Gist 失敗，HTTP ' + patchRes.getResponseCode());
+      return { ok: false, error: 'patch-http-' + patchRes.getResponseCode() };
+    }
+    updateGistBackupCache_(gistId, data);
+    return { ok: true, data: data };
+  } catch (e) {
+    console.warn('寫入 Gist 失敗:', e);
+    return { ok: false, error: String(e && e.message || e) };
+  } finally {
+    if (haveLock) { try { lock.releaseLock(); } catch (e3) {} }
+  }
+}
+
+// ========================================================
+// 🧰 請求內 Properties 備忘 + 共用小 helper
+// ========================================================
+// getCachedProp_：同一執行內重複讀同一個 Properties key 只讀一次
+//（60 秒備忘；只備忘非空值，空值不備忘以免新建 Gist 後讀到舊空值）。
+// GITHUB_PAT 等幾乎不變的 key 最受惠；USER_GIST_ 在建立/刪除時
+// 由 getOrCreateUserGist / purgeAllUserData 主動失效。
+var PROP_CACHE_ = {};
+function getCachedProp_(props, key) {
+  if (!key) return null;
+  var m = PROP_CACHE_[key];
+  if (m && (Date.now() - m.t) < 60000) return m.v;
+  var v = null;
+  try { v = (props || PropertiesService.getScriptProperties()).getProperty(key); } catch (e) {}
+  if (v !== null && v !== undefined && v !== '') PROP_CACHE_[key] = { v: v, t: Date.now() };
+  return v;
+}
+function setCachedProp_(props, key, value) {
+  try { (props || PropertiesService.getScriptProperties()).setProperty(key, value); } catch (e) {}
+  if (value !== null && value !== undefined && value !== '') PROP_CACHE_[key] = { v: value, t: Date.now() };
+  else { try { delete PROP_CACHE_[key]; } catch (e2) {} }
+}
+function invalidateCachedProp_(key) {
+  try { delete PROP_CACHE_[key]; } catch (e) {}
+}
+
+// 食物名稱黑名單（共用）：getUserDisplayName / recordSystemLog /
+// getRecentLogsData 的 isInvalidUser 原本各有一份近乎相同的正則/清單。
+var FOOD_NAME_PATTERN_ = /[\+＋]|美式咖啡|茶葉蛋|雞胸|便當|吐司|沙拉|地瓜|香蕉|蘋果|優格|拿鐵|蛋餅|水餃|鍋貼|乾麵|牛肉麵|炒飯|白飯/;
+function isSuspiciousFoodName_(name) {
+  return !!name && FOOD_NAME_PATTERN_.test(String(name));
+}
+function isGistIdStr_(name) {
+  if (!name) return false;
+  var s = String(name).trim();
+  return /^[0-9a-fA-F]{20,40}$/.test(s) || /^gist[-_]/i.test(s);
+}
+function isWaterDish_(name) {
+  if (!name) return false;
+  var s = String(name);
+  return s.includes('水') || s.toLowerCase().includes('water');
+}
+function sortMealLogs_(logs) {
+  (logs || []).sort(function(a, b) {
+    var tA = Number(a.timestamp || a.id || 0);
+    var tB = Number(b.timestamp || b.id || 0);
+    if (tA && tB && tA !== tB) return tA - tB;
+    return String(a.time || '').localeCompare(String(b.time || ''));
+  });
+  return logs;
+}
+// settings 陣列：找值（支援別名 key）、設值（有舊別名就地改，否則新增首選 key）
+function findSettingValue_(backupData, keyOrKeys) {
+  if (!backupData || !Array.isArray(backupData.settings)) return undefined;
+  var keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+  for (var i = 0; i < keys.length; i++) {
+    for (var j = 0; j < backupData.settings.length; j++) {
+      if (backupData.settings[j].key === keys[i]) return backupData.settings[j].value;
+    }
+  }
+  return undefined;
+}
+function setSettingValue_(backupData, keyOrKeys, val) {
+  if (!backupData.settings) backupData.settings = [];
+  var keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+  for (var i = 0; i < keys.length; i++) {
+    for (var j = 0; j < backupData.settings.length; j++) {
+      if (backupData.settings[j].key === keys[i]) {
+        backupData.settings[j].value = val;
+        return;
+      }
+    }
+  }
+  backupData.settings.push({ key: keys[0], value: val });
+}
+
+// ========================================================
+// 🛡️ Gist 所有權快查（02 檔內專用）
+// ========================================================
+// verifyGistOwnership 本尊在 00_Config.js（非本檔，不動它）：
+// 每次呼叫都做 props.getProperties() 全掃描，一則訊息可觸發 3-5 次。
+// 本 helper 先做單鍵快查（USER_GIST_<userId> 是否就是該 gist，是就
+// 直接放行，零掃描），否則才委派給本尊做一次全掃描，並以 60 秒備忘
+// 記住該 (gist,userId) 的結果；purgeAllUserData 會主動失效備忘。
+// 語意與本尊完全一致（未登記給任何 U 用戶的 gist 視為可寫；已登記
+// 給其他 U 用戶且呼叫者非本人/維護者才拒絕）。
+var VERIFY_GIST_MEMO_ = {};
+function verifyGistOwnershipFast_(gistId, userId, props) {
+  if (!gistId) return true;
+  var clean = String(gistId).trim();
+  if (!clean || clean === 'undefined' || clean === 'null') return true;
+  var memoKey = clean + '|' + String(userId || '');
+  var m = VERIFY_GIST_MEMO_[memoKey];
+  if (m && (Date.now() - m.t) < 60000) return m.v;
+  var result = true;
+  try {
+    if (!props) props = PropertiesService.getScriptProperties();
+    var own = getCachedProp_(props, 'USER_GIST_' + userId);
+    if (own && String(own).trim() === clean) {
+      result = true;
+    } else if (typeof verifyGistOwnership === 'function') {
+      result = verifyGistOwnership(clean, userId, props);
+    } else {
+      result = true;
+    }
+  } catch (e) {
+    console.warn('verifyGistOwnershipFast_ 例外，採保守拒絕:', e);
+    result = false;
+  }
+  VERIFY_GIST_MEMO_[memoKey] = { v: result, t: Date.now() };
+  return result;
+}
+function invalidateVerifyMemo_(gistId) {
+  if (!gistId) return;
+  var prefix = String(gistId).trim() + '|';
+  for (var k in VERIFY_GIST_MEMO_) {
+    if (k.indexOf(prefix) === 0) { try { delete VERIFY_GIST_MEMO_[k]; } catch (e) {} }
+  }
+}
+
+// ========================================================
+// 📦 DIET_LOGS_ 9KB 守門（單一 Properties 值上限 9KB）
+// ========================================================
+// 寫入前先量總長：<=8KB 照舊寫 Properties；超過時改放 CacheService
+//（TTL 6 小時，CacheService 單次 put 上限），並刪除 Properties 舊值
+// 避免讀到截斷殘值；Gist 才是真相來源，getTodayLogs 本來就會自 Gist
+// 回填，資料不會丟。>90KB 時連 CacheService 也放不下，只留 Gist。
+var DIET_LOGS_MAX_PROP_CHARS = 8000;
+function readDietLogsProp_(props, key) {
+  if (!key) return [];
+  try {
+    var raw = props.getProperty(key);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {}
+  try {
+    var c = CacheService.getScriptCache().get(key);
+    if (c) {
+      var pc = JSON.parse(c);
+      if (Array.isArray(pc)) return pc;
+    }
+  } catch (e2) {}
+  return [];
+}
+function writeDietLogsProp_(props, key, logs) {
+  if (!key) return 'skipped';
+  var json = JSON.stringify(logs || []);
+  if (json.length <= DIET_LOGS_MAX_PROP_CHARS) {
+    try { props.setProperty(key, json); } catch (e) { console.warn('寫入 DIET_LOGS_ 失敗:', e); return 'error'; }
+    try { CacheService.getScriptCache().remove(key); } catch (e2) {}
+    return 'ok';
+  }
+  if (json.length <= 90000) {
+    try { CacheService.getScriptCache().put(key, json, 21600); } catch (e3) {}
+  } else {
+    console.warn('[DIET_LOGS_ 9KB 溢位] 單日紀錄超過 90KB，本地快取略過，僅保留 Gist 真相來源：' + key);
+  }
+  try { props.deleteProperty(key); } catch (e4) {}
+  console.warn('[DIET_LOGS_ 9KB 溢位] 單日紀錄超過 8KB，已改放 CacheService（6 小時），Gist 為真相來源：' + key);
+  return 'overflow';
+}
+function deleteDietLogsProp_(props, key) {
+  if (!key) return;
+  try { props.deleteProperty(key); } catch (e) {}
+  try { CacheService.getScriptCache().remove(key); } catch (e2) {}
 }
 
 // ========================================================
@@ -109,20 +419,18 @@ function getUserLanguage(userId, props, userGistId, pat) {
 
   let lang = userCacheGet_(`LANGUAGE_${userId}`);
   if (!lang) {
-    const gistId = userGistId || props.getProperty(`USER_GIST_${userId}`);
-    const token = pat || props.getProperty('GITHUB_PAT');
+    const gistId = userGistId || getCachedProp_(props, `USER_GIST_${userId}`);
+    const token = pat || getCachedProp_(props, 'GITHUB_PAT');
     if (gistId && token) {
       try {
         // 與 getUserGoals / getTodayLogs 共用同一份 Gist 備份（60 秒快取），
         // 同一則訊息內不再重複打 GitHub API。
         const backupData = getUserGistBackupData_(gistId, token);
         if (backupData) {
-          if (backupData.settings && Array.isArray(backupData.settings)) {
-            const l = backupData.settings.find(s => s.key === 'app_language' || s.key === 'language')?.value;
-            if (l) {
-              lang = l;
-              userCachePut_(`LANGUAGE_${userId}`, l);
-            }
+          const l = findSettingValue_(backupData, ['app_language', 'language']);
+          if (l) {
+            lang = l;
+            userCachePut_(`LANGUAGE_${userId}`, l);
           }
         }
       } catch (e) {
@@ -141,40 +449,14 @@ function setUserLanguage(userId, lang, userGistId, pat, props) {
     userCachePut_(`LANGUAGE_${userId}`, validLang);
   }
 
-  const gistId = userGistId || (!isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  const token = pat || props.getProperty('GITHUB_PAT');
-  if (gistId && token && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
-    try {
-      const gistUrl = `https://api.github.com/gists/${gistId}`;
-      const getRes = UrlFetchApp.fetch(gistUrl, {
-        headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/vnd.github+json' },
-        muteHttpExceptions: true
-      });
-      if (getRes.getResponseCode() === 200) {
-        let backupData = { settings: [] };
-        const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-        if (content) backupData = JSON.parse(content);
-        if (!backupData.settings) backupData.settings = [];
-        
-        const existingIdx = backupData.settings.findIndex(s => s.key === 'app_language' || s.key === 'language');
-        if (existingIdx >= 0) {
-          backupData.settings[existingIdx].value = validLang;
-        } else {
-          backupData.settings.push({ key: 'app_language', value: validLang });
-        }
-
-        UrlFetchApp.fetch(gistUrl, {
-          method: 'patch',
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-          payload: JSON.stringify({
-            files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-          }),
-          muteHttpExceptions: true
-        });
-      }
-    } catch (e) {
-      console.warn("同步語言至 Gist 失敗:", e);
-    }
+  const gistId = userGistId || (!isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  const token = pat || getCachedProp_(props, 'GITHUB_PAT');
+  if (gistId && token && (!userGistId || verifyGistOwnershipFast_(gistId, userId, props))) {
+    var res = patchUserGist_(gistId, token, function(backupData) {
+      setSettingValue_(backupData, ['app_language', 'language'], validLang);
+      return true;
+    });
+    if (!res.ok) console.warn("同步語言至 Gist 失敗:", res.error || res.aborted);
   }
 
   // 🔄 即時為該 LINE 用戶切換圖文選單 (中/英)
@@ -195,19 +477,17 @@ function getUserPersona(userId, props, userGistId, pat) {
 
   let persona = userCacheGet_(`PERSONA_${userId}`);
   if (!persona) {
-    const gistId = userGistId || props.getProperty(`USER_GIST_${userId}`);
-    const token = pat || props.getProperty('GITHUB_PAT');
+    const gistId = userGistId || getCachedProp_(props, `USER_GIST_${userId}`);
+    const token = pat || getCachedProp_(props, 'GITHUB_PAT');
     if (gistId && token) {
       try {
         // 與 getUserLanguage / getUserGoals / getTodayLogs 共用同一份 Gist 備份（60 秒快取）。
         const backupData = getUserGistBackupData_(gistId, token);
         if (backupData) {
-          if (backupData.settings && Array.isArray(backupData.settings)) {
-            const p = backupData.settings.find(s => s.key === 'panda_active_persona')?.value;
-            if (p) {
-              persona = p;
-              userCachePut_(`PERSONA_${userId}`, p);
-            }
+          const p = findSettingValue_(backupData, 'panda_active_persona');
+          if (p) {
+            persona = p;
+            userCachePut_(`PERSONA_${userId}`, p);
           }
         }
       } catch (e) {
@@ -226,40 +506,14 @@ function setUserPersona(userId, persona, userGistId, pat, props) {
     userCachePut_(`PERSONA_${userId}`, validPersona);
   }
 
-  const gistId = userGistId || (!isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  const token = pat || props.getProperty('GITHUB_PAT');
-  if (gistId && token && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
-    try {
-      const gistUrl = `https://api.github.com/gists/${gistId}`;
-      const getRes = UrlFetchApp.fetch(gistUrl, {
-        headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/vnd.github+json' },
-        muteHttpExceptions: true
-      });
-      if (getRes.getResponseCode() === 200) {
-        let backupData = { settings: [] };
-        const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-        if (content) backupData = JSON.parse(content);
-        if (!backupData.settings) backupData.settings = [];
-        
-        const existingIdx = backupData.settings.findIndex(s => s.key === 'panda_active_persona');
-        if (existingIdx >= 0) {
-          backupData.settings[existingIdx].value = validPersona;
-        } else {
-          backupData.settings.push({ key: 'panda_active_persona', value: validPersona });
-        }
-
-        UrlFetchApp.fetch(gistUrl, {
-          method: 'patch',
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-          payload: JSON.stringify({
-            files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-          }),
-          muteHttpExceptions: true
-        });
-      }
-    } catch (e) {
-      console.warn("同步性格至 Gist 失敗:", e);
-    }
+  const gistId = userGistId || (!isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  const token = pat || getCachedProp_(props, 'GITHUB_PAT');
+  if (gistId && token && (!userGistId || verifyGistOwnershipFast_(gistId, userId, props))) {
+    var res = patchUserGist_(gistId, token, function(backupData) {
+      setSettingValue_(backupData, 'panda_active_persona', validPersona);
+      return true;
+    });
+    if (!res.ok) console.warn("同步性格至 Gist 失敗:", res.error || res.aborted);
   }
   return validPersona;
 }
@@ -271,61 +525,84 @@ function setUserPersona(userId, persona, userGistId, pat, props) {
 function getUserGoals(userId, props, userGistId) {
   if (!props) props = PropertiesService.getScriptProperties();
   const isGeneric = isGenericUserId(userId);
-  let cal = isGeneric ? 0 : (Number(userCacheGet_(`CALORIE_GOAL_${userId}`)) || 0);
-  let pro = isGeneric ? 0 : (Number(userCacheGet_(`PROTEIN_GOAL_${userId}`)) || 0);
-  let wat = isGeneric ? 0 : (Number(userCacheGet_(`WATER_GOAL_${userId}`)) || 0);
-  let carbs = isGeneric ? 0 : (Number(userCacheGet_(`CARBS_GOAL_${userId}`)) || 0);
-  let fat = isGeneric ? 0 : (Number(userCacheGet_(`FAT_GOAL_${userId}`)) || 0);
-  let showCarbsRaw = isGeneric ? null : userCacheGet_(`SHOW_CARBS_FAT_${userId}`);
-  let showCarbs = showCarbsRaw === 'true' ? true : (showCarbsRaw === 'false' ? false : null);
-
-  let fastingEnabledRaw = isGeneric ? null : userCacheGet_(`FASTING_ENABLED_${userId}`);
-  let fastingEnabled = fastingEnabledRaw === 'true' ? true : (fastingEnabledRaw === 'false' ? false : null);
-  let fastingStart = isGeneric ? '' : userCacheGet_(`FASTING_START_${userId}`);
-  let fastingEnd = isGeneric ? '' : userCacheGet_(`FASTING_END_${userId}`);
+  // 2026-12-11 Track B：9 個鍵合併為單一 USER_SETTINGS_<userId>（10 分鐘 TTL，
+  // 一次 Cache 讀取取代 9 次）。其他檔案（07_Webhook / 03_AiService）仍會
+  // 寫入個別鍵，故合併鍵缺失時退回讀個別鍵；寫回時兩邊都寫，保持相容。
+  let cal = 0, pro = 0, wat = 0, carbs = 0, fat = 0;
+  let showCarbs = null, fastingEnabled = null, fastingStart = '', fastingEnd = '';
+  if (!isGeneric) {
+    var merged = userCacheGetJson_(`USER_SETTINGS_${userId}`);
+    if (merged) {
+      cal = Number(merged.calories) || 0;
+      pro = Number(merged.protein) || 0;
+      wat = Number(merged.water) || 0;
+      carbs = Number(merged.carbs) || 0;
+      fat = Number(merged.fat) || 0;
+      showCarbs = (merged.show_carbs_fat === true || merged.show_carbs_fat === 'true') ? true : ((merged.show_carbs_fat === false || merged.show_carbs_fat === 'false') ? false : null);
+      fastingEnabled = (merged.fasting_enabled === true || merged.fasting_enabled === 'true') ? true : ((merged.fasting_enabled === false || merged.fasting_enabled === 'false') ? false : null);
+      fastingStart = merged.fasting_start || '';
+      fastingEnd = merged.fasting_end || '';
+    } else {
+      cal = Number(userCacheGet_(`CALORIE_GOAL_${userId}`)) || 0;
+      pro = Number(userCacheGet_(`PROTEIN_GOAL_${userId}`)) || 0;
+      wat = Number(userCacheGet_(`WATER_GOAL_${userId}`)) || 0;
+      carbs = Number(userCacheGet_(`CARBS_GOAL_${userId}`)) || 0;
+      fat = Number(userCacheGet_(`FAT_GOAL_${userId}`)) || 0;
+      let showCarbsRaw = userCacheGet_(`SHOW_CARBS_FAT_${userId}`);
+      showCarbs = showCarbsRaw === 'true' ? true : (showCarbsRaw === 'false' ? false : null);
+      let fastingEnabledRaw = userCacheGet_(`FASTING_ENABLED_${userId}`);
+      fastingEnabled = fastingEnabledRaw === 'true' ? true : (fastingEnabledRaw === 'false' ? false : null);
+      fastingStart = userCacheGet_(`FASTING_START_${userId}`) || '';
+      fastingEnd = userCacheGet_(`FASTING_END_${userId}`) || '';
+    }
+  }
 
   // 若尚未儲存目標，向 Gist 雲端資料庫拉取 (若為泛用訪客，必須具備傳入的個人 userGistId)
   if (!cal || !pro || !wat || !carbs || !fat || showCarbs === null || fastingEnabled === null || !fastingStart || !fastingEnd) {
-    const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-    const pat = props.getProperty('GITHUB_PAT');
+    const gistId = userGistId || (userId && !isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+    const pat = getCachedProp_(props, 'GITHUB_PAT');
     if (gistId && pat) {
       try {
         // 與 getUserLanguage / getTodayLogs 共用同一份 Gist 備份（60 秒快取），
         // 同一則訊息內不再重複打 GitHub API。
         const backupData = getUserGistBackupData_(gistId, pat);
-        if (backupData) {
-          if (backupData.settings && Array.isArray(backupData.settings)) {
-            const gCal = backupData.settings.find(s => s.key === 'calorie_goal' || s.key === 'user_calories')?.value;
-            const gPro = backupData.settings.find(s => s.key === 'protein_goal' || s.key === 'user_protein')?.value;
-            const gWat = backupData.settings.find(s => s.key === 'water_goal' || s.key === 'user_water')?.value;
-            const gCarbs = backupData.settings.find(s => s.key === 'carbs_goal')?.value;
-            const gFat = backupData.settings.find(s => s.key === 'fat_goal')?.value;
-            const gShowCarbs = backupData.settings.find(s => s.key === 'show_carbs_fat')?.value;
-            const gFastEn = backupData.settings.find(s => s.key === 'fasting_enabled')?.value;
-            const gFastSt = backupData.settings.find(s => s.key === 'fasting_start')?.value;
-            const gFastEnd = backupData.settings.find(s => s.key === 'fasting_end')?.value;
-
-            if (gCal && !cal) { cal = Number(gCal); if (!isGeneric) userCachePut_(`CALORIE_GOAL_${userId}`, String(cal)); }
-            if (gPro && !pro) { pro = Number(gPro); if (!isGeneric) userCachePut_(`PROTEIN_GOAL_${userId}`, String(pro)); }
-            if (gWat && !wat) { wat = Number(gWat); if (!isGeneric) userCachePut_(`WATER_GOAL_${userId}`, String(wat)); }
-            if (gCarbs && !carbs) { carbs = Number(gCarbs); if (!isGeneric) userCachePut_(`CARBS_GOAL_${userId}`, String(carbs)); }
-            if (gFat && !fat) { fat = Number(gFat); if (!isGeneric) userCachePut_(`FAT_GOAL_${userId}`, String(fat)); }
-            if (gShowCarbs !== undefined && showCarbs === null) {
-              showCarbs = (gShowCarbs === true || gShowCarbs === 'true');
-              if (!isGeneric) userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(showCarbs));
-            }
-            if (gFastEn !== undefined && fastingEnabled === null) {
-              fastingEnabled = (gFastEn === true || gFastEn === 'true');
-              if (!isGeneric) userCachePut_(`FASTING_ENABLED_${userId}`, String(fastingEnabled));
-            }
-            if (gFastSt && !fastingStart) {
-              fastingStart = String(gFastSt);
-              if (!isGeneric) userCachePut_(`FASTING_START_${userId}`, fastingStart);
-            }
-            if (gFastEnd && !fastingEnd) {
-              fastingEnd = String(gFastEnd);
-              if (!isGeneric) userCachePut_(`FASTING_END_${userId}`, fastingEnd);
-            }
+        if (backupData && Array.isArray(backupData.settings)) {
+          // 2026-12-11 Track B：自 Gist 回填時「覆寫」而非只補空白——
+          // Gist 上調低或歸零的目標，舊的 `if (gCal && !cal)` 條件永遠寫不回去。
+          var v;
+          v = findSettingValue_(backupData, ['calorie_goal', 'user_calories']);
+          if (v !== undefined && v !== null && v !== '') cal = Number(v) || 0;
+          v = findSettingValue_(backupData, ['protein_goal', 'user_protein']);
+          if (v !== undefined && v !== null && v !== '') pro = Number(v) || 0;
+          v = findSettingValue_(backupData, ['water_goal', 'user_water']);
+          if (v !== undefined && v !== null && v !== '') wat = Number(v) || 0;
+          v = findSettingValue_(backupData, 'carbs_goal');
+          if (v !== undefined && v !== null && v !== '') carbs = Number(v) || 0;
+          v = findSettingValue_(backupData, 'fat_goal');
+          if (v !== undefined && v !== null && v !== '') fat = Number(v) || 0;
+          v = findSettingValue_(backupData, 'show_carbs_fat');
+          if (v !== undefined) showCarbs = (v === true || v === 'true');
+          v = findSettingValue_(backupData, 'fasting_enabled');
+          if (v !== undefined) fastingEnabled = (v === true || v === 'true');
+          v = findSettingValue_(backupData, 'fasting_start');
+          if (v) fastingStart = String(v);
+          v = findSettingValue_(backupData, 'fasting_end');
+          if (v) fastingEnd = String(v);
+          if (!isGeneric) {
+            userCachePut_(`CALORIE_GOAL_${userId}`, String(cal));
+            userCachePut_(`PROTEIN_GOAL_${userId}`, String(pro));
+            userCachePut_(`WATER_GOAL_${userId}`, String(wat));
+            userCachePut_(`CARBS_GOAL_${userId}`, String(carbs));
+            userCachePut_(`FAT_GOAL_${userId}`, String(fat));
+            userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(showCarbs));
+            userCachePut_(`FASTING_ENABLED_${userId}`, String(fastingEnabled));
+            userCachePut_(`FASTING_START_${userId}`, fastingStart);
+            userCachePut_(`FASTING_END_${userId}`, fastingEnd);
+            userCachePutJsonWithTtl_(`USER_SETTINGS_${userId}`, {
+              calories: cal, protein: pro, water: wat, carbs: carbs, fat: fat,
+              show_carbs_fat: showCarbs, fasting_enabled: fastingEnabled,
+              fasting_start: fastingStart, fasting_end: fastingEnd
+            }, CROSS_CHANNEL_CACHE_TTL_SECONDS);
           }
         }
       } catch (e) {
@@ -350,6 +627,9 @@ function getUserGoals(userId, props, userGistId) {
 /**
  * 在 LINE 端切換碳水與脂肪追蹤開關，並同步至 ScriptProperties 與 Gist
  */
+/**
+ * 在 LINE 端切換碳水與脂肪追蹤開關，並同步至 ScriptProperties 與 Gist
+ */
 function setUserCarbsFatToggle(userId, enable, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
   const isGeneric = !userId || (typeof isGenericUserId === 'function' ? isGenericUserId(userId) : false);
@@ -357,37 +637,13 @@ function setUserCarbsFatToggle(userId, enable, userGistId, pat, props) {
     userCachePut_(`SHOW_CARBS_FAT_${userId}`, String(!!enable));
   }
   console.log(`🍞 [碳水追蹤] 已將用戶 ${userId} 的碳水與脂肪追蹤設為 ${enable ? '開啟' : '關閉'}`);
-  const gistId = userGistId || (!isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  if (gistId && pat && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
-    try {
-      const gistUrl = `https://api.github.com/gists/${gistId}`;
-      const getRes = UrlFetchApp.fetch(gistUrl, {
-        headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-        muteHttpExceptions: true
-      });
-      if (getRes.getResponseCode() === 200) {
-        let backupData = { settings: [] };
-        const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-        if (content) backupData = JSON.parse(content);
-        if (!backupData.settings) backupData.settings = [];
-        const setVal = (key, val) => {
-          const idx = backupData.settings.findIndex(s => s.key === key);
-          if (idx >= 0) backupData.settings[idx].value = val;
-          else backupData.settings.push({ key, value: val });
-        };
-        setVal('show_carbs_fat', !!enable);
-        UrlFetchApp.fetch(gistUrl, {
-          method: 'patch',
-          headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-          payload: JSON.stringify({
-            files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-          }),
-          muteHttpExceptions: true
-        });
-      }
-    } catch (err) {
-      console.error("同步碳水開關至 Gist 失敗:", err);
-    }
+  const gistId = userGistId || (!isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  if (gistId && pat && (!userGistId || verifyGistOwnershipFast_(gistId, userId, props))) {
+    var res = patchUserGist_(gistId, pat, function(backupData) {
+      setSettingValue_(backupData, 'show_carbs_fat', !!enable);
+      return true;
+    });
+    if (!res.ok) console.error("同步碳水開關至 Gist 失敗:", res.error || res.aborted);
   }
 }
 
@@ -399,46 +655,19 @@ function syncGoalsToUserGist(goals, pat, gistId) {
     pat = gistId;
     gistId = tmp;
   }
-  const gistUrl = `https://api.github.com/gists/${gistId}`;
-  try {
-    const getRes = UrlFetchApp.fetch(gistUrl, {
-      headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-      muteHttpExceptions: true
-    });
-    if (getRes.getResponseCode() === 200) {
-      let backupData = { settings: [] };
-      const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-      if (content) backupData = JSON.parse(content);
-      if (!backupData.settings) backupData.settings = [];
-
-      const setVal = (key, val) => {
-        const idx = backupData.settings.findIndex(s => s.key === key);
-        if (idx >= 0) backupData.settings[idx].value = val;
-        else backupData.settings.push({ key, value: val });
-      };
-
-      if (goals.calories) setVal('calorie_goal', goals.calories);
-      if (goals.protein) setVal('protein_goal', goals.protein);
-      if (goals.water) setVal('water_goal', goals.water);
-      if (goals.carbs) setVal('carbs_goal', goals.carbs);
-      if (goals.fat) setVal('fat_goal', goals.fat);
-      if (goals.show_carbs_fat !== undefined) setVal('show_carbs_fat', !!goals.show_carbs_fat);
-      if (goals.fasting_enabled !== undefined) setVal('fasting_enabled', !!goals.fasting_enabled);
-      if (goals.fasting_start) setVal('fasting_start', String(goals.fasting_start));
-      if (goals.fasting_end) setVal('fasting_end', String(goals.fasting_end));
-
-      UrlFetchApp.fetch(gistUrl, {
-        method: 'patch',
-        headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-        payload: JSON.stringify({
-          files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-        }),
-        muteHttpExceptions: true
-      });
-    }
-  } catch (err) {
-    console.error("同步目標至 Gist 失敗:", err);
-  }
+  var res = patchUserGist_(gistId, pat, function(backupData) {
+    if (goals.calories) setSettingValue_(backupData, 'calorie_goal', goals.calories);
+    if (goals.protein) setSettingValue_(backupData, 'protein_goal', goals.protein);
+    if (goals.water) setSettingValue_(backupData, 'water_goal', goals.water);
+    if (goals.carbs) setSettingValue_(backupData, 'carbs_goal', goals.carbs);
+    if (goals.fat) setSettingValue_(backupData, 'fat_goal', goals.fat);
+    if (goals.show_carbs_fat !== undefined) setSettingValue_(backupData, 'show_carbs_fat', !!goals.show_carbs_fat);
+    if (goals.fasting_enabled !== undefined) setSettingValue_(backupData, 'fasting_enabled', !!goals.fasting_enabled);
+    if (goals.fasting_start) setSettingValue_(backupData, 'fasting_start', String(goals.fasting_start));
+    if (goals.fasting_end) setSettingValue_(backupData, 'fasting_end', String(goals.fasting_end));
+    return true;
+  });
+  if (!res.ok) console.error("同步目標至 Gist 失敗:", res.error || res.aborted);
 }
 
 /**
@@ -482,15 +711,13 @@ function isOutsideEatingWindow(dateObj, startStr, endStr) {
 function saveMealLog(userId, meal, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
-  // 🛡️ Gist 所有權校驗：拒絕越權寫入他人 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  // 🛡️ Gist 所有權校驗：拒絕越權寫入他人 Gist（單鍵快查 + 60 秒備忘，見 verifyGistOwnershipFast_）
+  var verified = true;
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 寫入餐點: ${userGistId} (userId: ${userId})`);
     userGistId = '';
+    verified = false;
   }
-
-  // 🛡️ 限制字串長度，防範 ScriptProperties 單一屬性 9KB 配額爆滿
-  if (meal.dish_name) meal.dish_name = String(meal.dish_name).slice(0, 100);
-  if (meal.comment) meal.comment = String(meal.comment).slice(0, 200);
 
   const lock = LockService.getScriptLock();
   try {
@@ -500,75 +727,86 @@ function saveMealLog(userId, meal, userGistId, pat, props) {
   }
 
   try {
-    const freshProps = PropertiesService.getScriptProperties();
-    const isGeneric = isGenericUserId(userId);
-    const todayKey = isGeneric
-      ? (userGistId ? `DIET_LOGS_GIST_${userGistId}_${meal.date}` : null)
-      : `DIET_LOGS_${userId}_${meal.date}`;
-
-    let logs = [];
-    if (todayKey) {
-      try {
-        const raw = freshProps.getProperty(todayKey);
-        if (raw) logs = JSON.parse(raw);
-      } catch (e) {
-        logs = [];
-      }
-
-      // 🛡️ 防重複：若同一 ID 已存在，或 3 分鐘內的喝水打卡重複同步，則更新而非無限制新增
-      const mealId = meal.id || meal.timestamp;
-      let existingIdx = -1;
-      if (mealId) {
-        existingIdx = logs.findIndex(l => 
-          (l.id && String(l.id) === String(mealId)) || 
-          (l.timestamp && String(l.timestamp) === String(mealId))
-        );
-      }
-      if (existingIdx === -1 && meal.dish_name && (meal.dish_name.includes('水') || meal.dish_name.toLowerCase().includes('water'))) {
-        const isRecentWater = logs.findIndex(l => 
-          l.dish_name && (l.dish_name.includes('水') || l.dish_name.toLowerCase().includes('water')) && 
-          (Math.abs((Number(l.timestamp || l.id) || 0) - (Number(meal.timestamp || mealId) || 0)) < 3 * 60 * 1000 || l.time === meal.time)
-        );
-        if (isRecentWater !== -1) existingIdx = isRecentWater;
-      }
-
-      if (existingIdx !== -1) {
-        logs[existingIdx] = { ...logs[existingIdx], ...meal };
-      } else {
-        logs.push(meal);
-      }
-
-      // 🌟 嚴格時序排序：依據時間戳與時間排序，防止並發 Gemini AI 非同步回傳時餐點順序錯亂
-      logs.sort((a, b) => {
-        const tA = Number(a.timestamp || a.id || 0);
-        const tB = Number(b.timestamp || b.id || 0);
-        if (tA && tB && tA !== tB) return tA - tB;
-        return String(a.time || '').localeCompare(String(b.time || ''));
-      });
-
-      freshProps.setProperty(todayKey, JSON.stringify(logs));
-    }
-
-    // 同步寫入該用戶專屬 Gist
-    if (pat && userGistId) {
-      try {
-        syncLogToUserGist(meal, userGistId, pat);
-      } catch (e) {
-        console.error("同步個人 Gist 失敗:", e);
-      }
-    }
+    saveMealLogInternal_(userId, meal, userGistId, pat, props, { verified: verified });
   } finally {
     try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+// 鎖內版：假設呼叫端已持 ScriptLock，不再取鎖、不再重複驗證所有權。
+// updateOrSaveMealLog 找不到目標時走這裡，避免巢狀鎖（舊版會在持鎖中
+// 再呼叫 saveMealLog → waitLock(30000) 同一把鎖，最長卡 30 秒）。
+function saveMealLogInternal_(userId, meal, userGistId, pat, props, opts) {
+  if (!props) props = PropertiesService.getScriptProperties();
+  opts = opts || {};
+  // 🛡️ Gist 所有權校驗：只有尚未驗證過才驗（呼叫端可把 verified 傳下來）
+  if (userGistId && !opts.verified && !verifyGistOwnershipFast_(userGistId, userId, props)) {
+    console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 寫入餐點: ${userGistId} (userId: ${userId})`);
+    userGistId = '';
+  }
+
+  // 🛡️ 限制字串長度，防範 ScriptProperties 單一屬性 9KB 配額爆滿
+  if (meal.dish_name) meal.dish_name = String(meal.dish_name).slice(0, 100);
+  if (meal.comment) meal.comment = String(meal.comment).slice(0, 200);
+
+  const freshProps = PropertiesService.getScriptProperties();
+  const isGeneric = isGenericUserId(userId);
+  const todayKey = isGeneric
+    ? (userGistId ? `DIET_LOGS_GIST_${userGistId}_${meal.date}` : null)
+    : `DIET_LOGS_${userId}_${meal.date}`;
+
+  let logs = [];
+  if (todayKey) {
+    logs = readDietLogsProp_(freshProps, todayKey);
+
+    // 🛡️ 防重複：若同一 ID 已存在，或 3 分鐘內的喝水打卡重複同步，則更新而非無限制新增
+    const mealId = meal.id || meal.timestamp;
+    let existingIdx = -1;
+    if (mealId) {
+      existingIdx = logs.findIndex(l =>
+        (l.id && String(l.id) === String(mealId)) ||
+        (l.timestamp && String(l.timestamp) === String(mealId))
+      );
+    }
+    if (existingIdx === -1 && meal.dish_name && isWaterDish_(meal.dish_name)) {
+      const isRecentWater = logs.findIndex(l =>
+        l.dish_name && isWaterDish_(l.dish_name) &&
+        (Math.abs((Number(l.timestamp || l.id) || 0) - (Number(meal.timestamp || mealId) || 0)) < 3 * 60 * 1000 || l.time === meal.time)
+      );
+      if (isRecentWater !== -1) existingIdx = isRecentWater;
+    }
+
+    if (existingIdx !== -1) {
+      logs[existingIdx] = { ...logs[existingIdx], ...meal };
+    } else {
+      logs.push(meal);
+    }
+
+    // 🌟 嚴格時序排序：依據時間戳與時間排序，防止並發 Gemini AI 非同步回傳時餐點順序錯亂
+    sortMealLogs_(logs);
+
+    writeDietLogsProp_(freshProps, todayKey, logs);
+  }
+
+  // 同步寫入該用戶專屬 Gist（呼叫端已持鎖，lockHeld=true）
+  if (pat && userGistId) {
+    try {
+      syncLogToUserGist(meal, userGistId, pat, true);
+    } catch (e) {
+      console.error("同步個人 Gist 失敗:", e);
+    }
   }
 }
 
 function updateOrSaveMealLog(userId, updateFields, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
-  // 🛡️ Gist 所有權校驗：拒絕越權更新他人 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  // 🛡️ Gist 所有權校驗：本函式內只驗一次，結果傳給 getTodayLogs / 內部儲存
+  var verified = true;
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 更新餐點: ${userGistId} (userId: ${userId})`);
     userGistId = '';
+    verified = false;
   }
 
   // 🛡️ 限制更新字串長度
@@ -589,19 +827,19 @@ function updateOrSaveMealLog(userId, updateFields, userGistId, pat, props) {
     const todayKey = isGeneric
       ? (userGistId ? `DIET_LOGS_GIST_${userGistId}_${todayStr}` : null)
       : `DIET_LOGS_${userId}_${todayStr}`;
-    let logs = getTodayLogs(userId, todayStr, freshProps, userGistId);
+    let logs = getTodayLogs(userId, todayStr, freshProps, userGistId, { verified: verified, lockHeld: true });
 
     let targetMeal = null;
     if (logs.length > 0) {
       let targetIndex = -1;
       if (updateFields.id) {
-        const foundIdx = logs.findIndex(l => 
-          (l.id && String(l.id) === String(updateFields.id)) || 
+        const foundIdx = logs.findIndex(l =>
+          (l.id && String(l.id) === String(updateFields.id)) ||
           (l.timestamp && String(l.timestamp) === String(updateFields.id))
         );
         if (foundIdx !== -1) targetIndex = foundIdx;
       }
-      
+
       // 🛡️ 若以 ID 未能匹配，嘗試以原始餐點名稱比對，避免誤改其他無關餐點 (例如誤改為後續發送的餐點)
       if (targetIndex === -1 && updateFields.baseDishName) {
         const cleanTarget = String(updateFields.baseDishName).replace(/^[0-9]+(?:.[0-9]+)?(?:倍的|x\s*)/i, '').replace(/\s*\(.*倍.*份量\)/g, '').trim().toLowerCase();
@@ -648,18 +886,13 @@ function updateOrSaveMealLog(userId, updateFields, userGistId, pat, props) {
         logs[targetIndex] = targetMeal;
 
         // 重新時序排序
-        logs.sort((a, b) => {
-          const tA = Number(a.timestamp || a.id || 0);
-          const tB = Number(b.timestamp || b.id || 0);
-          if (tA && tB && tA !== tB) return tA - tB;
-          return String(a.time || '').localeCompare(String(b.time || ''));
-        });
+        sortMealLogs_(logs);
 
-        if (todayKey) freshProps.setProperty(todayKey, JSON.stringify(logs));
+        if (todayKey) writeDietLogsProp_(freshProps, todayKey, logs);
 
         if (pat && userGistId) {
           try {
-            updateMealInUserGist(targetMeal, userGistId, pat);
+            updateMealInUserGist(targetMeal, userGistId, pat, true);
           } catch (e) {
             console.error("更新 Gist 失敗:", e);
           }
@@ -690,7 +923,8 @@ function updateOrSaveMealLog(userId, updateFields, userGistId, pat, props) {
         baseWater: updateFields.baseWater !== undefined ? updateFields.baseWater : Number(updateFields.water) || 0,
         multiplier: updateFields.multiplier || 1
       };
-      saveMealLog(userId, targetMeal, userGistId, pat, freshProps);
+      // 2026-12-11 Track B：走鎖內版，不再巢狀取同一把 ScriptLock
+      saveMealLogInternal_(userId, targetMeal, userGistId, pat, freshProps, { verified: verified });
     }
 
     return targetMeal;
@@ -699,52 +933,31 @@ function updateOrSaveMealLog(userId, updateFields, userGistId, pat, props) {
   }
 }
 
-function updateMealInUserGist(updatedMeal, gistId, pat) {
+function updateMealInUserGist(updatedMeal, gistId, pat, lockHeld) {
   if (!gistId || !pat) return;
-  const gistUrl = `https://api.github.com/gists/${gistId}`;
-  const getRes = UrlFetchApp.fetch(gistUrl, {
-    headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-    muteHttpExceptions: true
-  });
+  patchUserGist_(gistId, pat, function(backupData) {
+    if (!backupData.dietLogs || backupData.dietLogs.length === 0) return false;
+    let found = false;
+    for (let i = 0; i < backupData.dietLogs.length; i++) {
+      const bId = backupData.dietLogs[i].id || backupData.dietLogs[i].timestamp;
+      const uId = updatedMeal.id || updatedMeal.timestamp;
+      const idMatched = (bId && uId && String(bId) === String(uId));
+      const nameMatched = (backupData.dietLogs[i].date === updatedMeal.date &&
+        (backupData.dietLogs[i].dish_name === updatedMeal.baseDishName ||
+         backupData.dietLogs[i].dish_name === updatedMeal.dish_name ||
+         (updatedMeal.baseDishName && backupData.dietLogs[i].dish_name && backupData.dietLogs[i].dish_name.includes(updatedMeal.baseDishName))));
 
-  if (getRes.getResponseCode() === 200) {
-    let backupData = { dietLogs: [], weightLogs: [], settings: [], favorites: [] };
-    const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-    if (content) {
-      try { backupData = JSON.parse(content); } catch (e) { }
-    }
-    if (backupData.dietLogs && backupData.dietLogs.length > 0) {
-      let found = false;
-      for (let i = 0; i < backupData.dietLogs.length; i++) {
-        const bId = backupData.dietLogs[i].id || backupData.dietLogs[i].timestamp;
-        const uId = updatedMeal.id || updatedMeal.timestamp;
-        const idMatched = (bId && uId && String(bId) === String(uId));
-        const nameMatched = (backupData.dietLogs[i].date === updatedMeal.date && 
-          (backupData.dietLogs[i].dish_name === updatedMeal.baseDishName || 
-           backupData.dietLogs[i].dish_name === updatedMeal.dish_name ||
-           (updatedMeal.baseDishName && backupData.dietLogs[i].dish_name && backupData.dietLogs[i].dish_name.includes(updatedMeal.baseDishName))));
-
-        if (idMatched || (!uId && nameMatched)) {
-          backupData.dietLogs[i] = {
-            ...backupData.dietLogs[i],
-            ...updatedMeal
-          };
-          found = true;
-          break;
-        }
-      }
-      if (found) {
-        UrlFetchApp.fetch(gistUrl, {
-          method: 'patch',
-          headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-          payload: JSON.stringify({
-            files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-          }),
-          muteHttpExceptions: true
-        });
+      if (idMatched || (!uId && nameMatched)) {
+        backupData.dietLogs[i] = {
+          ...backupData.dietLogs[i],
+          ...updatedMeal
+        };
+        found = true;
+        break;
       }
     }
-  }
+    return found; // 找不到就不 PATCH（舊版行為）
+  }, { lockHeld: !!lockHeld });
 }
 
 /**
@@ -752,7 +965,13 @@ function updateMealInUserGist(updatedMeal, gistId, pat) {
  * 歷史日誌已完整同步保存於 GitHub Gist，GAS Properties 僅需保留最近 48 小時快取
  * 藉由 CacheService 設置 12 小時防抖鎖，避免高頻請求重複執行
  */
+var CLEAN_EXPIRED_CHECKED_AT_ = 0;
 function cleanExpiredDailyDietLogs(props) {
+  // 同一執行內（60 秒）只檢查一次；getTodayLogs 每個呼叫都會進來，
+  // 舊版每次都要讀一次 Cache 鎖 key，現在連那次都省了。
+  var nowMs = Date.now();
+  if (nowMs - CLEAN_EXPIRED_CHECKED_AT_ < 60000) return;
+  CLEAN_EXPIRED_CHECKED_AT_ = nowMs;
   try {
     const cache = CacheService.getScriptCache();
     const lockKey = 'CLEAN_EXPIRED_DIET_LOGS_LOCK';
@@ -860,8 +1079,9 @@ function purgeSharedGenericData(props) {
   }
 }
 
-function getTodayLogs(userId, dateStr, props, userGistId) {
+function getTodayLogs(userId, dateStr, props, userGistId, opts) {
   if (!props) props = PropertiesService.getScriptProperties();
+  opts = opts || {};
   cleanExpiredDailyDietLogs(props);
 
   // 🛡️ 數據隔離防護：若為泛用訪客 (web_user / default_user) 且未提供個人 Gist ID，絕不讀取共用快取
@@ -873,22 +1093,17 @@ function getTodayLogs(userId, dateStr, props, userGistId) {
   const todayKey = isGeneric
     ? `DIET_LOGS_GIST_${userGistId}_${dateStr}`
     : `DIET_LOGS_${userId}_${dateStr}`;
-  let localLogs = [];
-  try {
-    const raw = props.getProperty(todayKey);
-    if (raw) localLogs = JSON.parse(raw);
-  } catch (e) {
-    localLogs = [];
-  }
+  let localLogs = readDietLogsProp_(props, todayKey);
 
   // ☁️ 雙向自動合併：比對 Gist 雲端是否含有本地尚未同步的餐點（如從 Web 端同步之餐點）
-  const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  const pat = props.getProperty('GITHUB_PAT');
-  if (gistId && pat && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
+  const gistId = userGistId || (userId && !isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  const pat = getCachedProp_(props, 'GITHUB_PAT');
+  if (gistId && pat && (!userGistId || opts.verified || verifyGistOwnershipFast_(gistId, userId, props))) {
     try {
       // 與 getUserLanguage / getUserGoals 共用同一份 Gist 備份（60 秒快取），
-      // 同一則訊息內不再重複打 GitHub API。
-      const backupData = getUserGistBackupData_(gistId, pat);
+      // 同一則訊息內不再重複打 GitHub API。opts.lockHeld=true 時跳過
+      // tryLock single-flight（呼叫端已持 ScriptLock，避免巢狀取鎖）。
+      const backupData = getUserGistBackupData_(gistId, pat, { lockHeld: !!opts.lockHeld });
       if (backupData) {
         if (backupData.dietLogs && Array.isArray(backupData.dietLogs)) {
           const todayFromGist = backupData.dietLogs.filter(l => l.date === dateStr);
@@ -908,7 +1123,7 @@ function getTodayLogs(userId, dateStr, props, userGistId) {
               }
             }
             if (hasNewGistItems || localLogs.length === 0) {
-              props.setProperty(todayKey, JSON.stringify(localLogs));
+              writeDietLogsProp_(props, todayKey, localLogs);
             }
           }
         }
@@ -918,25 +1133,31 @@ function getTodayLogs(userId, dateStr, props, userGistId) {
     }
   }
 
-  // 兼容性補償：僅針對真實 LINE 原生用戶 (U 開頭) 進行別名合併
+  // 兼容性補償：僅針對真實 LINE 原生用戶 (U 開頭) 進行別名合併。
+  // 2026-12-11 Track B：評估後保留此相容邏輯（舊別名資料仍可能存在，
+  // 無法證明可刪），但同一用戶同一天只跑一次（Cache 旗標 1 小時），
+  // 不再每個 getTodayLogs 呼叫（每則訊息 2-3 次）都掃一次。
   if (userId && userId.startsWith('U')) {
-    const cachedUserName = props.getProperty(`USER_NAME_${userId}`);
-    const adminLineId = props.getProperty('ADMIN_LINE_USER_ID');
-    const maintainerUser = (props.getProperty('MAINTAINER_USER') || 'Winnie').trim();
-    const candidateAliases = [];
-    if (cachedUserName && cachedUserName !== userId && !cachedUserName.startsWith('LINE用戶')) {
-      candidateAliases.push(cachedUserName);
-    }
-    if ((userId === adminLineId || !cachedUserName || cachedUserName.startsWith('LINE用戶')) && maintainerUser && !candidateAliases.includes(maintainerUser)) {
-      candidateAliases.push(maintainerUser);
-    }
+    var aliasDone = false;
+    var aliasFlagKey = 'ALIAS_MERGED_' + userId + '_' + dateStr;
+    try { aliasDone = !!CacheService.getScriptCache().get(aliasFlagKey); } catch (ae0) {}
+    if (!aliasDone) {
+      try { CacheService.getScriptCache().put(aliasFlagKey, '1', 3600); } catch (ae1) {}
+      const cachedUserName = getCachedProp_(props, `USER_NAME_${userId}`);
+      const adminLineId = getCachedProp_(props, 'ADMIN_LINE_USER_ID');
+      const maintainerUser = (getCachedProp_(props, 'MAINTAINER_USER') || 'Winnie').trim();
+      const candidateAliases = [];
+      if (cachedUserName && cachedUserName !== userId && !cachedUserName.startsWith('LINE用戶')) {
+        candidateAliases.push(cachedUserName);
+      }
+      if ((userId === adminLineId || !cachedUserName || cachedUserName.startsWith('LINE用戶')) && maintainerUser && !candidateAliases.includes(maintainerUser)) {
+        candidateAliases.push(maintainerUser);
+      }
 
-    for (const alias of candidateAliases) {
-      try {
-        const aliasKey = `DIET_LOGS_${alias}_${dateStr}`;
-        const aliasRaw = props.getProperty(aliasKey);
-        if (aliasRaw) {
-          const aliasLogs = JSON.parse(aliasRaw);
+      for (const alias of candidateAliases) {
+        try {
+          const aliasKey = `DIET_LOGS_${alias}_${dateStr}`;
+          const aliasLogs = readDietLogsProp_(props, aliasKey);
           if (Array.isArray(aliasLogs) && aliasLogs.length > 0) {
             let hasAliasItems = false;
             for (const am of aliasLogs) {
@@ -953,45 +1174,37 @@ function getTodayLogs(userId, dateStr, props, userGistId) {
               }
             }
             if (hasAliasItems) {
-              props.setProperty(todayKey, JSON.stringify(localLogs));
+              writeDietLogsProp_(props, todayKey, localLogs);
             }
           }
-        }
-      } catch (ae) {}
+        } catch (ae) {}
+      }
     }
   }
 
-  localLogs.sort((a, b) => {
-    const tA = Number(a.timestamp || a.id || 0);
-    const tB = Number(b.timestamp || b.id || 0);
-    if (tA && tB && tA !== tB) return tA - tB;
-    return String(a.time || '').localeCompare(String(b.time || ''));
-  });
+  sortMealLogs_(localLogs);
 
   return localLogs;
 }
 
 function getRecentDaysLogs(userId, days, props, userGistId, lang) {
   if (!props) props = PropertiesService.getScriptProperties();
-  const gistId = userGistId || (userId ? props.getProperty(`USER_GIST_${userId}`) : '');
-  const pat = props.getProperty('GITHUB_PAT');
-  let gistLogs = null;
+  const gistId = userGistId || (userId ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  const pat = getCachedProp_(props, 'GITHUB_PAT');
 
+  // 2026-12-11 Track B：走共用 60 秒 Gist 快取（舊版直接 fetch 全份 Gist），
+  // 並一次按日期分組；DIET_LOGS_ 只保留最近 48 小時，所以本地屬性
+  // 只讀今天與昨天，第 3 天起的讀取原本保證 miss，現在不再白讀。
+  var byDate = {};
   if (gistId && pat) {
     try {
-      const gistUrl = `https://api.github.com/gists/${gistId}`;
-      const res = UrlFetchApp.fetch(gistUrl, {
-        headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-        muteHttpExceptions: true
-      });
-      if (res.getResponseCode() === 200) {
-        const content = JSON.parse(res.getContentText()).files?.['daily-diet-backup.json']?.content;
-        if (content) {
-          const backupData = JSON.parse(content);
-          if (backupData.dietLogs && Array.isArray(backupData.dietLogs)) {
-            gistLogs = backupData.dietLogs;
-          }
-        }
+      var backupData = getUserGistBackupData_(gistId, pat);
+      if (backupData && Array.isArray(backupData.dietLogs)) {
+        backupData.dietLogs.forEach(function(l) {
+          if (!l.date) return;
+          if (!byDate[l.date]) byDate[l.date] = [];
+          byDate[l.date].push(l);
+        });
       }
     } catch (e) {
       console.warn("從 Gist 批量拉取歷史日誌失敗:", e);
@@ -1000,6 +1213,11 @@ function getRecentDaysLogs(userId, days, props, userGistId, lang) {
 
   const result = [];
   const now = new Date();
+  const isGeneric = isGenericUserId(userId);
+  const todayStr = getTodayDateString();
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayStr = getTodayDateString(yesterday);
 
   for (let i = days - 1; i >= 0; i--) {
     const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
@@ -1008,14 +1226,26 @@ function getRecentDaysLogs(userId, days, props, userGistId, lang) {
     const dayOfWeek = getDayOfWeekName(d, lang || 'zh');
 
     let dayLogs = [];
-    const todayKey = `DIET_LOGS_${userId}_${dateStr}`;
-    const raw = props.getProperty(todayKey);
-    if (raw) {
-      try { dayLogs = JSON.parse(raw); } catch (e) {}
+    if (dateStr === todayStr || dateStr === yesterdayStr) {
+      const dayKey = isGeneric
+        ? (userGistId ? `DIET_LOGS_GIST_${userGistId}_${dateStr}` : null)
+        : `DIET_LOGS_${userId}_${dateStr}`;
+      if (dayKey) dayLogs = readDietLogsProp_(props, dayKey);
     }
 
-    if (dayLogs.length === 0 && gistLogs) {
-      dayLogs = gistLogs.filter(l => l.date === dateStr);
+    const gistDayLogs = byDate[dateStr] || [];
+    if (dayLogs.length === 0) {
+      dayLogs = gistDayLogs.slice();
+    } else if (gistDayLogs.length > 0) {
+      gistDayLogs.forEach(function(gm) {
+        const gmId = gm.id || gm.timestamp;
+        const exists = dayLogs.some(function(lm) {
+          const lmId = lm.id || lm.timestamp;
+          if (gmId && lmId && String(gmId) === String(lmId)) return true;
+          return lm.dish_name === gm.dish_name && (Number(lm.calories) === Number(gm.calories) || lm.time === gm.time);
+        });
+        if (!exists) dayLogs.push(gm);
+      });
     }
 
     let totalCal = 0;
@@ -1045,10 +1275,12 @@ function getRecentDaysLogs(userId, days, props, userGistId, lang) {
 function deleteMealLog(userId, mealIdOrName, userGistId, pat, props, targetDateStr) {
   if (!props) props = PropertiesService.getScriptProperties();
 
-  // 🛡️ Gist 所有權校驗：拒絕越權刪除他人 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  // 🛡️ Gist 所有權校驗：拒絕越權刪除他人 Gist（結果傳給 getTodayLogs，不再重驗）
+  var verified = true;
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕自非授權 Gist 刪除紀錄: ${userGistId} (userId: ${userId})`);
     userGistId = '';
+    verified = false;
   }
 
   const lock = LockService.getScriptLock();
@@ -1059,7 +1291,7 @@ function deleteMealLog(userId, mealIdOrName, userGistId, pat, props, targetDateS
     const todayKey = isGeneric
       ? (userGistId ? `DIET_LOGS_GIST_${userGistId}_${todayStr}` : null)
       : `DIET_LOGS_${userId}_${todayStr}`;
-    let logs = getTodayLogs(userId, todayStr, props, userGistId);
+    let logs = getTodayLogs(userId, todayStr, props, userGistId, { verified: verified, lockHeld: true });
 
     if (logs.length === 0) return false;
 
@@ -1082,10 +1314,10 @@ function deleteMealLog(userId, mealIdOrName, userGistId, pat, props, targetDateS
     }
 
     if (removedMeal) {
-      if (todayKey) props.setProperty(todayKey, JSON.stringify(logs));
+      if (todayKey) writeDietLogsProp_(props, todayKey, logs);
       if (pat && userGistId) {
         try {
-          deleteMealFromUserGist(removedMeal, userGistId, pat);
+          deleteMealFromUserGist(removedMeal, userGistId, pat, true);
         } catch (e) {
           console.error("同步刪除 Gist 紀錄失敗:", e);
         }
@@ -1102,7 +1334,7 @@ function clearTodayLogs(userId, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
   // 🛡️ Gist 所有權校驗：拒絕越權清空他人 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕清空非授權 Gist: ${userGistId} (userId: ${userId})`);
     userGistId = '';
   }
@@ -1112,34 +1344,16 @@ function clearTodayLogs(userId, userGistId, pat, props) {
   const todayKey = isGeneric
     ? (userGistId ? `DIET_LOGS_GIST_${userGistId}_${todayStr}` : null)
     : `DIET_LOGS_${userId}_${todayStr}`;
-  if (todayKey) props.setProperty(todayKey, JSON.stringify([]));
+  if (todayKey) deleteDietLogsProp_(props, todayKey);
 
   if (pat && userGistId) {
-    try {
-      const gistUrl = `https://api.github.com/gists/${userGistId}`;
-      const getRes = UrlFetchApp.fetch(gistUrl, {
-        headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-        muteHttpExceptions: true
-      });
-      if (getRes.getResponseCode() === 200) {
-        let backupData = { dietLogs: [], weightLogs: [], settings: [], favorites: [] };
-        const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-        if (content) {
-          try { backupData = JSON.parse(content); } catch (e) { }
-        }
-        if (backupData.dietLogs) {
-          backupData.dietLogs = backupData.dietLogs.filter(l => l.date !== todayStr);
-        }
-        UrlFetchApp.fetch(gistUrl, {
-          method: 'patch',
-          headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-          payload: JSON.stringify({
-            files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-          }),
-          muteHttpExceptions: true
-        });
+    var res = patchUserGist_(userGistId, pat, function(backupData) {
+      if (backupData.dietLogs) {
+        backupData.dietLogs = backupData.dietLogs.filter(l => l.date !== todayStr);
       }
-    } catch (e) { }
+      return true;
+    });
+    if (!res.ok) console.warn("清空今日 Gist 紀錄失敗:", res.error || res.aborted);
   }
 }
 
@@ -1154,7 +1368,7 @@ function getOrCreateUserGist(userId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
   const userGistKey = `USER_GIST_${userId}`;
-  let gistId = props.getProperty(userGistKey);
+  let gistId = getCachedProp_(props, userGistKey);
   if (gistId) return gistId;
 
   try {
@@ -1185,7 +1399,7 @@ function getOrCreateUserGist(userId, pat, props) {
     if (createRes.getResponseCode() === 201) {
       const gistData = JSON.parse(createRes.getContentText());
       gistId = gistData.id;
-      props.setProperty(userGistKey, gistId);
+      setCachedProp_(props, userGistKey, gistId);
       console.log(`✅ 已為用戶 ${userId} 自動建立專屬 Gist: ${gistId}`);
       return gistId;
     }
@@ -1196,31 +1410,18 @@ function getOrCreateUserGist(userId, pat, props) {
   return '';
 }
 
-function syncLogToUserGist(meal, gistId, pat) {
+function syncLogToUserGist(meal, gistId, pat, lockHeld) {
   if (!gistId || !pat) return;
-  const gistUrl = `https://api.github.com/gists/${gistId}`;
-  const getRes = UrlFetchApp.fetch(gistUrl, {
-    headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-    muteHttpExceptions: true
-  });
-
-  if (getRes.getResponseCode() === 200) {
-    let backupData = { dietLogs: [], weightLogs: [], settings: [], favorites: [] };
-    const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-    if (content) {
-      try { backupData = JSON.parse(content); } catch (e) { }
-    }
-    if (!backupData.dietLogs) backupData.dietLogs = [];
-
+  patchUserGist_(gistId, pat, function(backupData) {
     const mealId = meal.id || meal.timestamp;
     let foundIndex = -1;
     if (mealId) {
       foundIndex = backupData.dietLogs.findIndex(l => (l.id && String(l.id) === String(mealId)) || (l.timestamp && String(l.timestamp) === String(mealId)));
     }
-    if (foundIndex === -1 && meal.dish_name && (meal.dish_name.includes('水') || meal.dish_name.toLowerCase().includes('water'))) {
-      foundIndex = backupData.dietLogs.findIndex(l => 
-        l.date === meal.date && l.dish_name && 
-        (l.dish_name.includes('水') || l.dish_name.toLowerCase().includes('water')) && 
+    if (foundIndex === -1 && meal.dish_name && isWaterDish_(meal.dish_name)) {
+      foundIndex = backupData.dietLogs.findIndex(l =>
+        l.date === meal.date && l.dish_name &&
+        isWaterDish_(l.dish_name) &&
         Math.abs((l.timestamp || 0) - (mealId || Date.now())) < 3 * 60 * 1000
       );
     }
@@ -1246,61 +1447,61 @@ function syncLogToUserGist(meal, gistId, pat) {
         source: meal.source || 'LINE_BOT'
       });
     }
-
-    UrlFetchApp.fetch(gistUrl, {
-      method: 'patch',
-      headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-      payload: JSON.stringify({
-        files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-      }),
-      muteHttpExceptions: true
-    });
-  }
+    return true;
+  }, { lockHeld: !!lockHeld });
 }
 
-function deleteMealFromUserGist(targetMeal, gistId, pat) {
+function deleteMealFromUserGist(targetMeal, gistId, pat, lockHeld) {
   if (!gistId || !pat) return;
-  const gistUrl = `https://api.github.com/gists/${gistId}`;
-  const getRes = UrlFetchApp.fetch(gistUrl, {
-    headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-    muteHttpExceptions: true
-  });
-
-  if (getRes.getResponseCode() === 200) {
-    let backupData = { dietLogs: [], weightLogs: [], settings: [], favorites: [] };
-    const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-    if (content) {
-      try { backupData = JSON.parse(content); } catch (e) { }
-    }
-    if (backupData.dietLogs && backupData.dietLogs.length > 0) {
-      const idx = backupData.dietLogs.findIndex(l =>
-        (targetMeal.id && l.id === targetMeal.id) ||
-        (l.date === targetMeal.date && l.dish_name === targetMeal.dish_name && l.calories === targetMeal.calories)
-      );
-      if (idx !== -1) {
-        backupData.dietLogs.splice(idx, 1);
-        UrlFetchApp.fetch(gistUrl, {
-          method: 'patch',
-          headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-          payload: JSON.stringify({
-            files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-          }),
-          muteHttpExceptions: true
-        });
-      }
-    }
-  }
+  patchUserGist_(gistId, pat, function(backupData) {
+    if (!backupData.dietLogs || backupData.dietLogs.length === 0) return false;
+    const idx = backupData.dietLogs.findIndex(l =>
+      (targetMeal.id && l.id === targetMeal.id) ||
+      (l.date === targetMeal.date && l.dish_name === targetMeal.dish_name && l.calories === targetMeal.calories)
+    );
+    if (idx === -1) return false; // 找不到就不 PATCH（舊版行為）
+    backupData.dietLogs.splice(idx, 1);
+    return true;
+  }, { lockHeld: !!lockHeld });
 }
 
 // ========================================================
 // ⚖️ 體重紀錄與 💩 排便紀錄 (Weight & Poop Logs)
 // ========================================================
 
+// 體重/排便共用：解析 gistId/token、短 TTL 快取讀寫
+function resolveGistForUser_(userId, userGistId, pat, props) {
+  const isGeneric = isGenericUserId(userId);
+  const gistId = userGistId || (userId && !isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  const token = pat || getCachedProp_(props, 'GITHUB_PAT');
+  return { isGeneric: isGeneric, gistId: gistId, token: token };
+}
+function readHistoryCache_(key) {
+  if (!key) return null;
+  const cachedLogs = userCacheGetJson_(key);
+  return Array.isArray(cachedLogs) ? cachedLogs : null;
+}
+function writeHistoryCache_(key, logs) {
+  if (!key) return;
+  userCachePutJsonWithTtl_(key, logs.slice(0, 30), CROSS_CHANNEL_CACHE_TTL_SECONDS);
+}
+// Cache 空時以 Gist 播種，避免「快取只有 1 筆就永遠不再讀 Gist」的舊 bug
+function seedHistoryFromGist_(gistId, token, field) {
+  if (!gistId || !token) return null;
+  try {
+    var backupData = getUserGistBackupData_(gistId, token);
+    if (backupData && Array.isArray(backupData[field]) && backupData[field].length > 0) {
+      return backupData[field].slice();
+    }
+  } catch (e) {}
+  return null;
+}
+
 function saveWeightLog(userId, weightVal, dateStr, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
   // 🛡️ Gist 所有權校驗：拒絕越權寫入他人 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 寫入體重紀錄: ${userGistId} (userId: ${userId})`);
     userGistId = '';
   }
@@ -1319,10 +1520,10 @@ function saveWeightLog(userId, weightVal, dateStr, userGistId, pat, props) {
 
   const isGeneric = isGenericUserId(userId);
   const key = isGeneric ? (userGistId ? `WEIGHT_LOGS_GIST_${userGistId}` : null) : `WEIGHT_LOGS_${userId}`;
+  const gistSeed = resolveGistForUser_(userId, userGistId, pat, props);
   let logs = [];
   if (key) {
-    const cachedLogs = userCacheGetJson_(key);
-    if (Array.isArray(cachedLogs)) logs = cachedLogs;
+    logs = readHistoryCache_(key) || seedHistoryFromGist_(gistSeed.gistId, gistSeed.token, 'weightLogs') || [];
   }
 
   // 取得前一次記錄的體重用以比對
@@ -1339,11 +1540,11 @@ function saveWeightLog(userId, weightVal, dateStr, userGistId, pat, props) {
     logs.unshift(weightItem);
   }
   logs.sort((a, b) => b.timestamp - a.timestamp);
-  if (key) userCachePutJson_(key, logs.slice(0, 30)); // 🛡️ 配額防護：保留最近 30 筆快取 (完整歷程保存在 Gist)
+  if (key) writeHistoryCache_(key, logs); // 🛡️ 配額防護：保留最近 30 筆快取 (完整歷程保存在 Gist)
 
-  const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  const token = pat || props.getProperty('GITHUB_PAT');
-  // 同步個人 Gist
+  const gistId = gistSeed.gistId;
+  const token = gistSeed.token;
+  // 同步個人 Gist（patchUserGist_ 內部持鎖）
   if (token && gistId) {
     try {
       syncWeightToUserGist(weightItem, gistId, token);
@@ -1366,7 +1567,7 @@ function savePoopLog(userId, timestampVal, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
   // 🛡️ Gist 所有權校驗：拒絕越權寫入他人 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 寫入排便紀錄: ${userGistId} (userId: ${userId})`);
     userGistId = '';
   }
@@ -1383,10 +1584,10 @@ function savePoopLog(userId, timestampVal, userGistId, pat, props) {
 
   const isGeneric = isGenericUserId(userId);
   const key = isGeneric ? (userGistId ? `POOP_LOGS_GIST_${userGistId}` : null) : `POOP_LOGS_${userId}`;
+  const gistSeed = resolveGistForUser_(userId, userGistId, pat, props);
   let logs = [];
   if (key) {
-    const cachedLogs = userCacheGetJson_(key);
-    if (Array.isArray(cachedLogs)) logs = cachedLogs;
+    logs = readHistoryCache_(key) || seedHistoryFromGist_(gistSeed.gistId, gistSeed.token, 'poopLogs') || [];
   }
 
   let prevTimestamp = null;
@@ -1396,11 +1597,11 @@ function savePoopLog(userId, timestampVal, userGistId, pat, props) {
 
   logs.unshift(poopItem);
   logs.sort((a, b) => b.timestamp - a.timestamp);
-  if (key) userCachePutJson_(key, logs.slice(0, 30)); // 🛡️ 配額防護：保留最近 30 筆快取
+  if (key) writeHistoryCache_(key, logs); // 🛡️ 配額防護：保留最近 30 筆快取
 
-  const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  const token = pat || props.getProperty('GITHUB_PAT');
-  // 同步個人 Gist
+  const gistId = gistSeed.gistId;
+  const token = gistSeed.token;
+  // 同步個人 Gist（patchUserGist_ 內部持鎖）
   if (token && gistId) {
     try {
       syncPoopToUserGist(poopItem, gistId, token);
@@ -1424,80 +1625,40 @@ function savePoopLog(userId, timestampVal, userGistId, pat, props) {
 }
 
 function getUserWeightHistory(userId, days, props, userGistId) {
-  if (!props) props = PropertiesService.getScriptProperties();
-  const isGeneric = isGenericUserId(userId);
-  if (isGeneric && !userGistId) {
-    return [];
-  }
-  const key = isGeneric ? (userGistId ? `WEIGHT_LOGS_GIST_${userGistId}` : null) : `WEIGHT_LOGS_${userId}`;
-  let logs = [];
-  if (key) {
-    const cachedLogs = userCacheGetJson_(key);
-    if (Array.isArray(cachedLogs)) logs = cachedLogs;
-  }
-
-  const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  if ((!logs || logs.length === 0) && gistId && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
-    const pat = props.getProperty('GITHUB_PAT');
-    if (pat) {
-      try {
-        const gistRes = UrlFetchApp.fetch(`https://api.github.com/gists/${gistId}`, {
-          headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-          muteHttpExceptions: true
-        });
-        if (gistRes.getResponseCode() === 200) {
-          const content = JSON.parse(gistRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-          if (content) {
-            const data = JSON.parse(content);
-            if (Array.isArray(data.weightLogs) && data.weightLogs.length > 0) {
-              logs = data.weightLogs;
-              if (key) userCachePutJson_(key, logs.slice(0, 30));
-            }
-          }
-        }
-      } catch (err) {}
-    }
-  }
-
-  logs.sort((a, b) => a.timestamp - b.timestamp);
-  if (days && days > 0) {
-    const cutoff = Date.now() - (days * 24 * 60 * 60 * 1000);
-    return logs.filter(l => (l.timestamp || new Date(l.date).getTime()) >= cutoff);
-  }
-  return logs;
+  return getUserLogHistory_(userId, days, props, userGistId, 'weight');
 }
 
 function getUserPoopHistory(userId, days, props, userGistId) {
+  return getUserLogHistory_(userId, days, props, userGistId, 'poop');
+}
+
+// 體重/排便歷史共用讀取：快取改為 10 分鐘 TTL（舊版 6 小時，Web 端
+// 編輯在 LINE 最長 6 小時看不見）；快取為空才讀 Gist（共用 60 秒備份快取）。
+function getUserLogHistory_(userId, days, props, userGistId, kind) {
   if (!props) props = PropertiesService.getScriptProperties();
   const isGeneric = isGenericUserId(userId);
   if (isGeneric && !userGistId) {
     return [];
   }
-  const key = isGeneric ? (userGistId ? `POOP_LOGS_GIST_${userGistId}` : null) : `POOP_LOGS_${userId}`;
+  const isWeight = kind === 'weight';
+  const field = isWeight ? 'weightLogs' : 'poopLogs';
+  const prefix = isWeight ? 'WEIGHT_LOGS_' : 'POOP_LOGS_';
+  const key = isGeneric ? (userGistId ? `${prefix}GIST_${userGistId}` : null) : `${prefix}${userId}`;
   let logs = [];
   if (key) {
-    const cachedLogs = userCacheGetJson_(key);
-    if (Array.isArray(cachedLogs)) logs = cachedLogs;
+    const cachedLogs = readHistoryCache_(key);
+    if (cachedLogs) logs = cachedLogs;
   }
 
-  const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  if ((!logs || logs.length === 0) && gistId && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
-    const pat = props.getProperty('GITHUB_PAT');
+  const gistId = userGistId || (userId && !isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  if ((!logs || logs.length === 0) && gistId && (!userGistId || verifyGistOwnershipFast_(gistId, userId, props))) {
+    const pat = getCachedProp_(props, 'GITHUB_PAT');
     if (pat) {
       try {
-        const gistRes = UrlFetchApp.fetch(`https://api.github.com/gists/${gistId}`, {
-          headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-          muteHttpExceptions: true
-        });
-        if (gistRes.getResponseCode() === 200) {
-          const content = JSON.parse(gistRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-          if (content) {
-            const data = JSON.parse(content);
-            if (Array.isArray(data.poopLogs) && data.poopLogs.length > 0) {
-              logs = data.poopLogs;
-              if (key) userCachePutJson_(key, logs.slice(0, 30));
-            }
-          }
+        const backupData = getUserGistBackupData_(gistId, pat);
+        if (backupData && Array.isArray(backupData[field]) && backupData[field].length > 0) {
+          logs = backupData[field];
+          if (key) writeHistoryCache_(key, logs);
         }
       } catch (err) {}
     }
@@ -1506,27 +1667,17 @@ function getUserPoopHistory(userId, days, props, userGistId) {
   logs.sort((a, b) => a.timestamp - b.timestamp);
   if (days && days > 0) {
     const cutoff = Date.now() - (days * 24 * 60 * 60 * 1000);
+    if (isWeight) {
+      return logs.filter(l => (l.timestamp || new Date(l.date).getTime()) >= cutoff);
+    }
     return logs.filter(l => l.timestamp >= cutoff);
   }
   return logs;
 }
 
-function syncWeightToUserGist(weightItem, gistId, pat) {
-  const gistUrl = `https://api.github.com/gists/${gistId}`;
-  const getRes = UrlFetchApp.fetch(gistUrl, {
-    headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-    muteHttpExceptions: true
-  });
-
-  if (getRes.getResponseCode() === 200) {
-    let backupData = { dietLogs: [], weightLogs: [], poopLogs: [], settings: [], favorites: [] };
-    const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-    if (content) {
-      try { backupData = JSON.parse(content); } catch (e) {}
-    }
-    if (!Array.isArray(backupData.weightLogs)) backupData.weightLogs = [];
-    if (!Array.isArray(backupData.poopLogs)) backupData.poopLogs = [];
-
+function syncWeightToUserGist(weightItem, gistId, pat, lockHeld) {
+  if (!gistId || !pat) return;
+  patchUserGist_(gistId, pat, function(backupData) {
     const existIdx = backupData.weightLogs.findIndex(l => l.date === weightItem.date);
     if (existIdx !== -1) {
       backupData.weightLogs[existIdx] = weightItem;
@@ -1534,51 +1685,43 @@ function syncWeightToUserGist(weightItem, gistId, pat) {
       backupData.weightLogs.push(weightItem);
     }
     backupData.weightLogs.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-
-    UrlFetchApp.fetch(gistUrl, {
-      method: 'patch',
-      headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-      payload: JSON.stringify({
-        files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-      }),
-      muteHttpExceptions: true
-    });
-  }
+    return true;
+  }, { lockHeld: !!lockHeld });
 }
 
-function syncPoopToUserGist(poopItem, gistId, pat) {
-  const gistUrl = `https://api.github.com/gists/${gistId}`;
-  const getRes = UrlFetchApp.fetch(gistUrl, {
-    headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-    muteHttpExceptions: true
-  });
-
-  if (getRes.getResponseCode() === 200) {
-    let backupData = { dietLogs: [], weightLogs: [], poopLogs: [], settings: [], favorites: [] };
-    const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-    if (content) {
-      try { backupData = JSON.parse(content); } catch (e) {}
-    }
-    if (!Array.isArray(backupData.weightLogs)) backupData.weightLogs = [];
-    if (!Array.isArray(backupData.poopLogs)) backupData.poopLogs = [];
-
+function syncPoopToUserGist(poopItem, gistId, pat, lockHeld) {
+  if (!gistId || !pat) return;
+  patchUserGist_(gistId, pat, function(backupData) {
     backupData.poopLogs.push(poopItem);
     backupData.poopLogs.sort((a, b) => a.timestamp - b.timestamp);
-
-    UrlFetchApp.fetch(gistUrl, {
-      method: 'patch',
-      headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-      payload: JSON.stringify({
-        files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-      }),
-      muteHttpExceptions: true
-    });
-  }
+    return true;
+  }, { lockHeld: !!lockHeld });
 }
 
 // ========================================================
 // ⭐ 常用餐點 CRUD (Favorites)
 // ========================================================
+
+// 常用餐點共用前後處理：四個 CRUD 函式原本各有一份相同的開場
+//（算 favKey、讀快取/Gist、算 gistId/token）與結尾（寫快取、同步 Gist）。
+function resolveFavorites_(userId, userGistId, pat, props) {
+  const isGeneric = isGenericUserId(userId);
+  const favKey = isGeneric ? (userGistId ? `FAVORITES_GIST_${userGistId}` : null) : `FAVORITES_${userId}`;
+  const favorites = getUserFavorites(userId, props, userGistId);
+  const gistId = userGistId || (userId && !isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  const token = pat || getCachedProp_(props, 'GITHUB_PAT');
+  return { isGeneric: isGeneric, favKey: favKey, favorites: favorites, gistId: gistId, token: token };
+}
+function persistFavorites_(favCtx, favorites) {
+  if (favCtx.favKey) userCachePutJsonWithTtl_(favCtx.favKey, favorites, CROSS_CHANNEL_CACHE_TTL_SECONDS);
+  if (favCtx.token && favCtx.gistId) {
+    try {
+      syncFavoritesToUserGist(favorites, favCtx.gistId, favCtx.token, true); // 呼叫端已持鎖
+    } catch (e) {
+      console.error("同步常用餐點至 Gist 失敗:", e);
+    }
+  }
+}
 
 function getUserFavorites(userId, props, userGistId) {
   if (!props) props = PropertiesService.getScriptProperties();
@@ -1589,24 +1732,14 @@ function getUserFavorites(userId, props, userGistId) {
   const cachedFavs = userCacheGetJson_(favKey);
   if (Array.isArray(cachedFavs)) return cachedFavs;
 
-  const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-  const pat = props.getProperty('GITHUB_PAT');
-  if (gistId && pat && (!userGistId || (typeof verifyGistOwnership === 'function' && verifyGistOwnership(gistId, userId, props)))) {
+  const gistId = userGistId || (userId && !isGeneric ? getCachedProp_(props, `USER_GIST_${userId}`) : '');
+  const pat = getCachedProp_(props, 'GITHUB_PAT');
+  if (gistId && pat && (!userGistId || verifyGistOwnershipFast_(gistId, userId, props))) {
     try {
-      const gistUrl = `https://api.github.com/gists/${gistId}`;
-      const getRes = UrlFetchApp.fetch(gistUrl, {
-        headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-        muteHttpExceptions: true
-      });
-      if (getRes.getResponseCode() === 200) {
-        const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-        if (content) {
-          const backupData = JSON.parse(content);
-          if (backupData.favorites && Array.isArray(backupData.favorites)) {
-            userCachePutJson_(favKey, backupData.favorites);
-            return backupData.favorites;
-          }
-        }
+      const backupData = getUserGistBackupData_(gistId, pat);
+      if (backupData && Array.isArray(backupData.favorites)) {
+        userCachePutJsonWithTtl_(favKey, backupData.favorites, CROSS_CHANNEL_CACHE_TTL_SECONDS);
+        return backupData.favorites;
       }
     } catch (e) {
       console.warn("從 Gist 拉取常用餐點失敗:", e);
@@ -1618,12 +1751,19 @@ function getUserFavorites(userId, props, userGistId) {
 
 function saveUserFavorite(userId, favItem, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
+
+  // 🛡️ Gist 所有權校驗：與其他三個常用餐點函式一致（舊版 saveUserFavorite 缺此檢查）
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
+    console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 寫入常用餐點: ${userGistId} (userId: ${userId})`);
+    userGistId = '';
+  }
+
   const lock = LockService.getScriptLock();
   try { lock.waitLock(30000); } catch (e) {}
   try {
-    const isGeneric = isGenericUserId(userId);
-    const favKey = isGeneric ? (userGistId ? `FAVORITES_GIST_${userGistId}` : null) : `FAVORITES_${userId}`;
-    let favorites = getUserFavorites(userId, props, userGistId);
+    const favCtx = resolveFavorites_(userId, userGistId, pat, props);
+    const favKey = favCtx.favKey;
+    let favorites = favCtx.favorites;
 
     // 確保輸入的名稱不帶「蛋水」或「蛋 水」等後綴殘留
     if (favItem.dish_name) {
@@ -1676,17 +1816,7 @@ function saveUserFavorite(userId, favItem, userGistId, pat, props) {
       return true;
     });
 
-    if (favKey) userCachePutJson_(favKey, favorites);
-
-    const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-    const token = pat || props.getProperty('GITHUB_PAT');
-    if (token && gistId) {
-      try {
-        syncFavoritesToUserGist(favorites, gistId, token);
-      } catch (e) {
-        console.error("同步常用餐點至 Gist 失敗:", e);
-      }
-    }
+    persistFavorites_(favCtx, favorites);
     return favorites;
   } finally {
     try { lock.releaseLock(); } catch (e) {}
@@ -1697,7 +1827,7 @@ function deleteUserFavorite(userId, favIdentifier, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
   // 🛡️ Gist 所有權校驗：拒絕越權操作非授權 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕自非授權 Gist 刪除常用餐點: ${userGistId} (userId: ${userId})`);
     userGistId = '';
   }
@@ -1705,9 +1835,9 @@ function deleteUserFavorite(userId, favIdentifier, userGistId, pat, props) {
   const lock = LockService.getScriptLock();
   try { lock.waitLock(30000); } catch (e) {}
   try {
-    const isGeneric = isGenericUserId(userId);
-    const favKey = isGeneric ? (userGistId ? `FAVORITES_GIST_${userGistId}` : null) : `FAVORITES_${userId}`;
-    let favorites = getUserFavorites(userId, props, userGistId);
+    const favCtx = resolveFavorites_(userId, userGistId, pat, props);
+    const favKey = favCtx.favKey;
+    let favorites = favCtx.favorites;
     const cleanId = String(favIdentifier || '').trim();
     let decodedId = cleanId;
     try { decodedId = decodeURIComponent(cleanId).trim(); } catch (e) {}
@@ -1717,17 +1847,7 @@ function deleteUserFavorite(userId, favIdentifier, userGistId, pat, props) {
       const fName = String(f.dish_name || '').trim();
       return fId !== cleanId && fId !== decodedId && fName !== cleanId && fName !== decodedId;
     });
-    if (favKey) userCachePutJson_(favKey, favorites);
-
-    const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-    const token = pat || props.getProperty('GITHUB_PAT');
-    if (token && gistId) {
-      try {
-        syncFavoritesToUserGist(favorites, gistId, token);
-      } catch (e) {
-        console.error("同步刪除常用餐點至 Gist 失敗:", e);
-      }
-    }
+    persistFavorites_(favCtx, favorites);
     return favorites;
   } finally {
     try { lock.releaseLock(); } catch (e) {}
@@ -1741,7 +1861,7 @@ function reorderUserFavorites(userId, favIdentifier, direction, userGistId, pat,
   if (!props) props = PropertiesService.getScriptProperties();
 
   // 🛡️ Gist 所有權校驗：拒絕越權操作非授權 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 調整常用餐點順序: ${userGistId} (userId: ${userId})`);
     userGistId = '';
   }
@@ -1749,9 +1869,9 @@ function reorderUserFavorites(userId, favIdentifier, direction, userGistId, pat,
   const lock = LockService.getScriptLock();
   try { lock.waitLock(30000); } catch (e) {}
   try {
-    const isGeneric = isGenericUserId(userId);
-    const favKey = isGeneric ? (userGistId ? `FAVORITES_GIST_${userGistId}` : null) : `FAVORITES_${userId}`;
-    let favorites = getUserFavorites(userId, props, userGistId);
+    const favCtx = resolveFavorites_(userId, userGistId, pat, props);
+    const favKey = favCtx.favKey;
+    let favorites = favCtx.favorites;
     if (!favorites || favorites.length <= 1) return favorites || [];
 
     const cleanId = String(favIdentifier || '').trim();
@@ -1786,17 +1906,7 @@ function reorderUserFavorites(userId, favIdentifier, direction, userGistId, pat,
       }
     }
 
-    if (favKey) userCachePutJson_(favKey, favorites);
-
-    const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-    const token = pat || props.getProperty('GITHUB_PAT');
-    if (token && gistId) {
-      try {
-        syncFavoritesToUserGist(favorites, gistId, token);
-      } catch (e) {
-        console.error("同步調整常用餐點順序至 Gist 失敗:", e);
-      }
-    }
+    persistFavorites_(favCtx, favorites);
     return favorites;
   } finally {
     try { lock.releaseLock(); } catch (e) {}
@@ -1810,7 +1920,7 @@ function saveAllUserFavoritesOrder(userId, orderedIdentifiers, userGistId, pat, 
   if (!props) props = PropertiesService.getScriptProperties();
 
   // 🛡️ Gist 所有權校驗：拒絕越權操作非授權 Gist
-  if (userGistId && typeof verifyGistOwnership === 'function' && !verifyGistOwnership(userGistId, userId, props)) {
+  if (userGistId && !verifyGistOwnershipFast_(userGistId, userId, props)) {
     console.warn(`🚨 [Database Gist 防護] 拒絕向非授權 Gist 批量調整常用順序: ${userGistId} (userId: ${userId})`);
     userGistId = '';
   }
@@ -1818,9 +1928,9 @@ function saveAllUserFavoritesOrder(userId, orderedIdentifiers, userGistId, pat, 
   const lock = LockService.getScriptLock();
   try { lock.waitLock(30000); } catch (e) {}
   try {
-    const isGeneric = isGenericUserId(userId);
-    const favKey = isGeneric ? (userGistId ? `FAVORITES_GIST_${userGistId}` : null) : `FAVORITES_${userId}`;
-    let favorites = getUserFavorites(userId, props, userGistId);
+    const favCtx = resolveFavorites_(userId, userGistId, pat, props);
+    const favKey = favCtx.favKey;
+    let favorites = favCtx.favorites;
     if (!favorites || favorites.length <= 1) return favorites || [];
 
     const orderList = (Array.isArray(orderedIdentifiers) ? orderedIdentifiers : [])
@@ -1843,48 +1953,19 @@ function saveAllUserFavoritesOrder(userId, orderedIdentifiers, userGistId, pat, 
       });
     }
 
-    if (favKey) userCachePutJson_(favKey, favorites);
-
-    const gistId = userGistId || (userId && !isGeneric ? props.getProperty(`USER_GIST_${userId}`) : '');
-    const token = pat || props.getProperty('GITHUB_PAT');
-    if (token && gistId) {
-      try {
-        syncFavoritesToUserGist(favorites, gistId, token);
-      } catch (e) {
-        console.error("同步排序常用餐點至 Gist 失敗:", e);
-      }
-    }
+    persistFavorites_(favCtx, favorites);
     return favorites;
   } finally {
     try { lock.releaseLock(); } catch (e) {}
   }
 }
 
-function syncFavoritesToUserGist(favorites, gistId, pat) {
+function syncFavoritesToUserGist(favorites, gistId, pat, lockHeld) {
   if (!gistId || !pat) return;
-  const gistUrl = `https://api.github.com/gists/${gistId}`;
-  const getRes = UrlFetchApp.fetch(gistUrl, {
-    headers: { 'Authorization': `Bearer ${pat}`, 'Accept': 'application/vnd.github+json' },
-    muteHttpExceptions: true
-  });
-
-  if (getRes.getResponseCode() === 200) {
-    let backupData = { dietLogs: [], weightLogs: [], settings: [], favorites: [] };
-    const content = JSON.parse(getRes.getContentText()).files?.['daily-diet-backup.json']?.content;
-    if (content) {
-      try { backupData = JSON.parse(content); } catch (e) { }
-    }
+  patchUserGist_(gistId, pat, function(backupData) {
     backupData.favorites = favorites;
-
-    UrlFetchApp.fetch(gistUrl, {
-      method: 'patch',
-      headers: { 'Authorization': `Bearer ${pat}`, 'Content-Type': 'application/json' },
-      payload: JSON.stringify({
-        files: { 'daily-diet-backup.json': { content: JSON.stringify(backupData, null, 2) } }
-      }),
-      muteHttpExceptions: true
-    });
-  }
+    return true;
+  }, { lockHeld: !!lockHeld });
 }
 
 // ========================================================
@@ -1892,41 +1973,84 @@ function syncFavoritesToUserGist(favorites, gistId, pat) {
 // ========================================================
 
 function purgeAllUserData(userId, userGistId, pat, props) {
-  if (!userId || (typeof isGenericUserId === 'function' && isGenericUserId(userId))) return;
+  if (!userId || (typeof isGenericUserId === 'function' && isGenericUserId(userId))) return { success: false, error: 'generic-user' };
   if (!props) props = PropertiesService.getScriptProperties();
-  const todayStr = getTodayDateString();
-  props.deleteProperty(`DIET_LOGS_${userId}_${todayStr}`);
-  userCacheRemove_(`FAVORITES_${userId}`);
-  props.deleteProperty(`USER_GIST_${userId}`);
-  userCacheRemove_(`CALORIE_GOAL_${userId}`);
-  userCacheRemove_(`PROTEIN_GOAL_${userId}`);
-  userCacheRemove_(`WATER_GOAL_${userId}`);
-  userCacheRemove_(`CARBS_GOAL_${userId}`);
-  userCacheRemove_(`FAT_GOAL_${userId}`);
-  userCacheRemove_(`SHOW_CARBS_FAT_${userId}`);
-  userCacheRemove_(`LANGUAGE_${userId}`);
-  userCacheRemove_(`PERSONA_${userId}`);
-  userCacheRemove_(`WEIGHT_LOGS_${userId}`);
-  userCacheRemove_(`POOP_LOGS_${userId}`);
 
-  const gistId = userGistId || props.getProperty(`USER_GIST_${userId}`);
-  const token = pat || props.getProperty('GITHUB_PAT');
+  // 2026-12-11 Track B：舊版先刪 USER_GIST_ 才讀它——caller 若沒傳
+  // userGistId，Gist 刪除分支直接跳過，但本地快取已被清空，呼叫端卻
+  // 仍回報「已徹底銷毀」。新順序：(1) 先讀出 gistId、驗證所有權，
+  // (2) 刪遠端 Gist，(3) 最後才掃描刪除本地全部相關 key。
+  // 回傳值由原本的 undefined 改為結果物件（舊呼叫端忽略回傳值，不受影響）。
+  var gistId = userGistId || getCachedProp_(props, `USER_GIST_${userId}`) || props.getProperty(`USER_GIST_${userId}`);
+  var token = pat || getCachedProp_(props, 'GITHUB_PAT');
+  if (gistId && !verifyGistOwnershipFast_(gistId, userId, props)) {
+    console.warn(`🚨 [Gist 越權存取攔截] 拒絕非授權 Gist 銷毀操作: ${gistId} (userId: ${userId})`);
+    return { success: false, error: 'ownership' };
+  }
+
+  var gistDeleted = false;
+  var gistError = null;
   if (token && gistId) {
-    if (typeof verifyGistOwnership === 'function' && !verifyGistOwnership(gistId, userId, props)) {
-      console.warn(`🚨 [Gist 越權存取攔截] 拒絕非授權 Gist 銷毀操作: ${gistId} (userId: ${userId})`);
-      return;
-    }
     try {
-      UrlFetchApp.fetch(`https://api.github.com/gists/${gistId}`, {
+      var delRes = UrlFetchApp.fetch(`https://api.github.com/gists/${gistId}`, {
         method: 'delete',
         headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/vnd.github+json' },
         muteHttpExceptions: true
       });
-      console.log(`✅ 已為用戶 ${userId} 徹底銷毀 GitHub Gist: ${gistId}`);
+      var code = delRes.getResponseCode();
+      gistDeleted = (code === 200 || code === 204 || code === 404);
+      if (gistDeleted) {
+        console.log(`✅ 已為用戶 ${userId} 徹底銷毀 GitHub Gist: ${gistId}`);
+      } else {
+        gistError = 'http-' + code;
+        console.error("銷毀 Gist 失敗，HTTP " + code);
+      }
     } catch (e) {
+      gistError = String(e && e.message || e);
       console.error("銷毀 Gist 失敗:", e);
     }
+    invalidateGistBackupCache_(gistId);
+    invalidateVerifyMemo_(gistId);
   }
+
+  // 掃描刪除所有本地相關 key：不只今天的 DIET_LOGS_，還包括其他日期、
+  // FASTING_*、DIET_LOGS_GIST_ 變體、WEIGHT/POOP/FAVORITES 的 _GIST_ 變體。
+  var deletedCount = 0;
+  try {
+    var allProps = props.getProperties();
+    var dietPrefix = 'DIET_LOGS_' + userId + '_';
+    var gistDietPrefix = gistId ? ('DIET_LOGS_GIST_' + gistId + '_') : null;
+    var gistWeightKey = gistId ? ('WEIGHT_LOGS_GIST_' + gistId) : null;
+    var gistPoopKey = gistId ? ('POOP_LOGS_GIST_' + gistId) : null;
+    var gistFavKey = gistId ? ('FAVORITES_GIST_' + gistId) : null;
+    Object.keys(allProps).forEach(function(k) {
+      if (k.indexOf(dietPrefix) === 0 ||
+          (gistDietPrefix && k.indexOf(gistDietPrefix) === 0) ||
+          (gistWeightKey && k === gistWeightKey) ||
+          (gistPoopKey && k === gistPoopKey) ||
+          (gistFavKey && k === gistFavKey)) {
+        try { props.deleteProperty(k); deletedCount++; } catch (e2) {}
+      }
+    });
+  } catch (e3) {
+    console.warn('purgeAllUserData 掃描本地屬性失敗:', e3);
+  }
+
+  // 個別使用者 key（含 USER_SETTINGS_ 合併鍵與 USER_NAME_ 暱稱快取）
+  [
+    `FAVORITES_${userId}`, `USER_SETTINGS_${userId}`,
+    `CALORIE_GOAL_${userId}`, `PROTEIN_GOAL_${userId}`, `WATER_GOAL_${userId}`,
+    `CARBS_GOAL_${userId}`, `FAT_GOAL_${userId}`, `SHOW_CARBS_FAT_${userId}`,
+    `FASTING_ENABLED_${userId}`, `FASTING_START_${userId}`, `FASTING_END_${userId}`,
+    `LANGUAGE_${userId}`, `PERSONA_${userId}`,
+    `WEIGHT_LOGS_${userId}`, `POOP_LOGS_${userId}`
+  ].forEach(function(k) { userCacheRemove_(k); });
+  try { props.deleteProperty(`USER_NAME_${userId}`); } catch (e4) {}
+  // USER_GIST_ 指標最後才刪（前面步驟都需要它）
+  try { props.deleteProperty(`USER_GIST_${userId}`); } catch (e5) {}
+  invalidateCachedProp_(`USER_GIST_${userId}`);
+
+  return { success: true, gistDeleted: gistDeleted, gistError: gistError, deletedCount: deletedCount };
 }
 
 // ========================================================
@@ -1940,7 +2064,7 @@ function getUserDisplayName(userId, channelAccessToken, props) {
   const cacheKey = `USER_NAME_${userId}`;
   const cachedName = props.getProperty(cacheKey);
   // 🛡️ 異常餐點名過濾防護：若快取中被誤寫為餐點名稱 (含有 + 號或特定餐點名)，強制忽略快取並重新向 LINE Profile 獲取真實名字
-  const isSuspiciousFoodName = cachedName && (/[\+＋]/.test(cachedName) || /美式咖啡|茶葉蛋|雞胸|便當|吐司|沙拉|地瓜|香蕉|蘋果|優格|拿鐵|蛋餅|水餃|鍋貼|乾麵|牛肉麵|炒飯|白飯/.test(cachedName));
+  const isSuspiciousFoodName = isSuspiciousFoodName_(cachedName);
   if (cachedName && !isSuspiciousFoodName) return cachedName;
 
   if (!channelAccessToken) channelAccessToken = props.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
@@ -1965,120 +2089,143 @@ function getUserDisplayName(userId, channelAccessToken, props) {
 }
 
 function recordSystemLog(type, userId, input, aiResult, output, userName, extra) {
-  const props = PropertiesService.getScriptProperties();
-  const time = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
+  // 簽名與舊版完全相同（其他 track 正在新增使用此簽名的呼叫點）。
+  // 2026-12-11 Track B：日誌寫入改為便宜的 append-only（見 appendToLocalCachedLogs），
+  // 不再每次讀 15 個槽 + 全量重寫；不再呼叫 getUserDisplayName（LINE Profile API），
+  // 只讀 USER_NAME_ 快取，讀不到就用推導 fallback；全程 try/catch，絕不拋錯影響主流程。
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const time = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
 
-  const isFoodName = (name) => name && (/[\+＋]/.test(name) || /美式咖啡|茶葉蛋|雞胸|便當|吐司|沙拉|地瓜|香蕉|蘋果|優格|拿鐵|蛋餅|水餃|鍋貼|乾麵|牛肉麵|炒飯|白飯/.test(name));
-  const isGistIdStr = (name) => name && (/^[0-9a-fA-F]{20,40}$/.test(String(name).trim()) || /^gist[-_]/i.test(String(name).trim()));
+    const isFoodName = (name) => isSuspiciousFoodName_(name);
+    const isGistIdStr = (name) => isGistIdStr_(name);
 
-  let displayName = userName;
-  // 🛡️ 若傳入的 displayName 為 Gist ID，立即清除，絕不直接作為用戶名
-  if (isGistIdStr(displayName)) {
-    displayName = '';
-  }
-
-  // 🛡️ 管理員/維護者統一標示為「管理員」
-  if (userId === 'admin' || userId === 'Maintainer' || userName === 'admin' || (type && (type.includes('管理員') || type.includes('維護者')))) {
-    displayName = '管理員';
-  } else if (!displayName || isFoodName(displayName) || displayName === 'default_user' || isGistIdStr(displayName)) {
-    displayName = props.getProperty(`USER_NAME_${userId}`);
-    if ((!displayName || isFoodName(displayName) || displayName === 'default_user' || isGistIdStr(displayName)) && typeof userId === 'string' && userId.startsWith('U')) {
-      const channelToken = props.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
-      displayName = getUserDisplayName(userId, channelToken, props);
+    let displayName = userName;
+    // 🛡️ 若傳入的 displayName 為 Gist ID，立即清除，絕不直接作為用戶名
+    if (isGistIdStr(displayName)) {
+      displayName = '';
     }
-  }
-  // Web 用戶 caller 的名稱拿不到就用他的名字（排除 Gist ID）
-  if ((!displayName || isFoodName(displayName) || displayName === 'default_user' || isGistIdStr(displayName)) && userId && !userId.startsWith('U') && !isGistIdStr(userId) && !['web_client', 'unknown', 'default_user', 'web_user', 'line_api', 'admin'].includes(userId)) {
-    displayName = userId.startsWith('client_') ? `訪客 (${userId.replace('client_', '').slice(0, 4)})` : userId;
-  }
-  if (!displayName || isFoodName(displayName) || displayName === 'default_user' || isGistIdStr(displayName)) {
-    if (userId === 'admin' || userId === 'Maintainer') {
+
+    // 🛡️ 管理員/維護者統一標示為「管理員」
+    if (userId === 'admin' || userId === 'Maintainer' || userName === 'admin' || (type && (type.includes('管理員') || type.includes('維護者')))) {
       displayName = '管理員';
-    } else if (userId === 'default_user' || userId === 'web_user' || userId === 'web_client' || isGistIdStr(userId)) {
-      displayName = 'Web 用戶';
-    } else if (userId && userId.length > 8 && userId.startsWith('U')) {
-      displayName = `LINE 用戶 (${userId.slice(-4)})`;
-    } else {
-      displayName = (userId && !isGistIdStr(userId)) ? (userId.startsWith('client_') ? `訪客 (${userId.replace('client_', '').slice(0, 4)})` : userId) : 'Web 用戶';
+    } else if (!displayName || isFoodName(displayName) || displayName === 'default_user' || isGistIdStr(displayName)) {
+      // 只讀快取，不打 LINE Profile API（舊版這裡可能觸發外部 API 呼叫，
+      // 讓一次日誌寫入拖上數百毫秒到數秒）
+      displayName = getCachedProp_(props, `USER_NAME_${userId}`);
     }
-  }
+    // Web 用戶 caller 的名稱拿不到就用他的名字（排除 Gist ID）
+    if ((!displayName || isFoodName(displayName) || displayName === 'default_user' || isGistIdStr(displayName)) && userId && !userId.startsWith('U') && !isGistIdStr(userId) && !['web_client', 'unknown', 'default_user', 'web_user', 'line_api', 'admin'].includes(userId)) {
+      displayName = userId.startsWith('client_') ? `訪客 (${userId.replace('client_', '').slice(0, 4)})` : userId;
+    }
+    if (!displayName || isFoodName(displayName) || displayName === 'default_user' || isGistIdStr(displayName)) {
+      if (userId === 'admin' || userId === 'Maintainer') {
+        displayName = '管理員';
+      } else if (userId === 'default_user' || userId === 'web_user' || userId === 'web_client' || isGistIdStr(userId)) {
+        displayName = 'Web 用戶';
+      } else if (userId && userId.length > 8 && userId.startsWith('U')) {
+        displayName = `LINE 用戶 (${userId.slice(-4)})`;
+      } else {
+        displayName = (userId && !isGistIdStr(userId)) ? (userId.startsWith('client_') ? `訪客 (${userId.replace('client_', '').slice(0, 4)})` : userId) : 'Web 用戶';
+      }
+    }
 
-  // 決定來源通道 (LINE 智慧助理 vs Web 飲食管家 vs 系統服務)
-  const isWebAction = type.startsWith('Web') || (extra && extra.source === 'Web');
-  const isLineAction = !isWebAction && (
-    (typeof userId === 'string' && userId.startsWith('U')) || 
-    (extra && extra.source === 'LINE')
-  );
+    // 決定來源通道 (LINE 智慧助理 vs Web 飲食管家 vs 系統服務)
+    const isWebAction = type.startsWith('Web') || (extra && extra.source === 'Web');
+    const isLineAction = !isWebAction && (
+      (typeof userId === 'string' && userId.startsWith('U')) ||
+      (extra && extra.source === 'LINE')
+    );
 
-  let defaultLocation = 'Cloud 雲端核心';
-  let defaultSource = '系統核心';
-  if (isWebAction) {
-    defaultLocation = 'Web 飲食管家';
-    defaultSource = 'Web 飲食管家';
-  } else if (isLineAction) {
-    defaultLocation = 'LINE 智慧助理';
-    defaultSource = 'LINE 智慧助理';
-  }
+    let defaultLocation = 'Cloud 雲端核心';
+    let defaultSource = '系統核心';
+    if (isWebAction) {
+      defaultLocation = 'Web 飲食管家';
+      defaultSource = 'Web 飲食管家';
+    } else if (isLineAction) {
+      defaultLocation = 'LINE 智慧助理';
+      defaultSource = 'LINE 智慧助理';
+    }
 
-  const logItem = {
-    time: time,
-    userName: displayName,
-    userId: userId || displayName,
-    rawUserId: (userId || 'unknown').slice(-6),
-    type: type,
-    input: typeof input === 'object' ? JSON.stringify(input) : String(input || ''),
-    aiResult: typeof aiResult === 'object' ? JSON.stringify(aiResult) : String(aiResult || ''),
-    output: typeof output === 'object' ? JSON.stringify(output) : String(output || ''),
-    ip: (extra && extra.ip) ? String(extra.ip) : '',
-    location: (extra && extra.location) ? String(extra.location) : defaultLocation,
-    device: (extra && extra.device) ? String(extra.device) : '',
-    source: (extra && extra.source) ? String(extra.source) : defaultSource
-  };
-
-  Logger.log(`[${logItem.time}] [${logItem.type}] [${logItem.source}] [${displayName}] ${logItem.input} -> ${logItem.output}`);
-
-  // 1. 本地多槽位高速安全暫存 (Multi-Slot 私有加密快取，純後端儲存，100% 絕不對外公開)
-  try {
-    const cacheItem = {
-      time: logItem.time,
-      userName: logItem.userName,
-      userId: logItem.userId,
-      type: logItem.type,
-      input: logItem.input ? logItem.input.slice(0, 500) : '',
-      aiResult: logItem.aiResult ? logItem.aiResult.slice(0, 500) : '',
-      output: logItem.output ? logItem.output.slice(0, 500) : '',
-      ip: logItem.ip,
-      location: logItem.location,
-      device: logItem.device,
-      source: logItem.source
+    const logItem = {
+      time: time,
+      userName: displayName,
+      userId: userId || displayName,
+      rawUserId: (userId || 'unknown').slice(-6),
+      type: type,
+      input: typeof input === 'object' ? JSON.stringify(input) : String(input || ''),
+      aiResult: typeof aiResult === 'object' ? JSON.stringify(aiResult) : String(aiResult || ''),
+      output: typeof output === 'object' ? JSON.stringify(output) : String(output || ''),
+      ip: (extra && extra.ip) ? String(extra.ip) : '',
+      location: (extra && extra.location) ? String(extra.location) : defaultLocation,
+      device: (extra && extra.device) ? String(extra.device) : '',
+      source: (extra && extra.source) ? String(extra.source) : defaultSource
     };
-    appendToLocalCachedLogs(cacheItem, props);
-  } catch (e) {
-    console.error("儲存實時日誌快取失敗:", e);
-  }
 
-  // 2. Google 試算表存檔 (備援存檔)
-  try {
-    const ss = getOrCreateLogSheet(props);
-    if (ss) {
-      const sheet = ss.getSheets()[0];
-      // 🛡️ 防範試算表公式注入攻擊 (CSV / Formula Injection, CWE-1236)
-      const sanitizeCell = (v) => (typeof v === 'string' && /^[=\+\-@\t\r]/.test(v)) ? `'${v}` : v;
-      sheet.appendRow([
-        sanitizeCell(logItem.time), 
-        sanitizeCell(displayName), 
-        sanitizeCell(userId), 
-        sanitizeCell(logItem.type), 
-        sanitizeCell(logItem.input), 
-        sanitizeCell(logItem.aiResult), 
-        sanitizeCell(logItem.output), 
-        sanitizeCell(logItem.ip), 
-        sanitizeCell(logItem.location), 
-        sanitizeCell(logItem.device || '')
-      ]);
+    Logger.log(`[${logItem.time}] [${logItem.type}] [${logItem.source}] [${displayName}] ${logItem.input} -> ${logItem.output}`);
+
+    // 1. 本地多槽位高速安全暫存 (Multi-Slot 私有加密快取，純後端儲存，100% 絕不對外公開)
+    // append-only：只讀寫一個槽位 + 序號，不再全量讀寫 15 個槽。
+    try {
+      const cacheItem = {
+        time: logItem.time,
+        userName: logItem.userName,
+        userId: logItem.userId,
+        type: logItem.type,
+        input: logItem.input ? logItem.input.slice(0, 500) : '',
+        aiResult: logItem.aiResult ? logItem.aiResult.slice(0, 500) : '',
+        output: logItem.output ? logItem.output.slice(0, 500) : '',
+        ip: logItem.ip,
+        location: logItem.location,
+        device: logItem.device,
+        source: logItem.source
+      };
+      appendToLocalCachedLogs(cacheItem, props);
+    } catch (e) {
+      console.warn("儲存實時日誌快取失敗（已忽略）:", e);
     }
-  } catch (sheetErr) {
-    console.warn("寫入 Google Sheet 日誌失敗:", sheetErr);
+
+    // 2. Google 試算表存檔 (備援存檔)
+    // Track D (2026-12-11，另一線逐行核對確認)：唯讀開啟、永不建立。
+    // LOG_SHEET_ID 為空 → 警告後 return（步驟 1 已完成，完全不受影響）；
+    // 有 ID 但 openById 失敗 → 只警告跳過，不建立、不覆寫 LOG_SHEET_ID
+    //（同時堵住「打不開時重建」的第二個洞）。getOrCreateLogSheet 本身不動
+    //（initLogSheet 手動建表流程刻意依賴自動建立）。
+    try {
+      const logSheetId = props.getProperty('LOG_SHEET_ID');
+      if (!logSheetId) {
+        console.warn('LOG_SHEET_ID 未設定，跳過 Google Sheet 日誌寫入（Properties 日誌已寫入）。');
+        return;
+      }
+      let ss = null;
+      try {
+        ss = SpreadsheetApp.openById(logSheetId);
+      } catch (openErr) {
+        console.warn('無法開啟 LOG_SHEET_ID 指定的日誌試算表，跳過 Sheet 寫入（不建立新表、不覆寫 LOG_SHEET_ID）:', openErr);
+        return;
+      }
+      if (ss) {
+        const sheet = ss.getSheets()[0];
+        // 🛡️ 防範試算表公式注入攻擊 (CSV / Formula Injection, CWE-1236)
+        const sanitizeCell = (v) => (typeof v === 'string' && /^[=\+\-@\t\r]/.test(v)) ? `'${v}` : v;
+        sheet.appendRow([
+          sanitizeCell(logItem.time),
+          sanitizeCell(displayName),
+          sanitizeCell(userId),
+          sanitizeCell(logItem.type),
+          sanitizeCell(logItem.input),
+          sanitizeCell(logItem.aiResult),
+          sanitizeCell(logItem.output),
+          sanitizeCell(logItem.ip),
+          sanitizeCell(logItem.location),
+          sanitizeCell(logItem.device || '')
+        ]);
+      }
+    } catch (sheetErr) {
+      console.warn("寫入 Google Sheet 日誌失敗（已忽略）:", sheetErr);
+    }
+  } catch (e) {
+    try { console.warn('recordSystemLog 失敗（已忽略，不影響主流程）:', e); } catch (e2) {}
   }
 }
 
@@ -2146,25 +2293,50 @@ function getLocalCachedLogs(props) {
 }
 
 function appendToLocalCachedLogs(logItem, props) {
+  // 2026-12-11 Track B：append-only。舊版每次呼叫都做 getLocalCachedLogs
+  //（讀 15 個槽 + SYSTEM_RECENT_LOGS、全部 JSON.parse、去重排序最多 450 筆）
+  // 再把 15 個槽全部重寫；單次日誌寫入可達數百毫秒到數秒。
+  // 新版只用一個遞增序號 SYS_LOG_SEQ 決定槽位：讀該槽（1 次）、附加、
+  // 寫回該槽（1 次）、序號 +1；450 筆寫滿後循環覆寫最舊槽位。
+  // 首次寫入且序號不存在時，做一次性的全量讀取推算起始序號，避免覆寫舊槽。
   if (!props) props = PropertiesService.getScriptProperties();
-  const currentLogs = getLocalCachedLogs(props);
-  currentLogs.unshift(logItem);
-
-  const trimmed = deduplicateLogs(currentLogs).slice(0, 450); // 本地安全保留最多 450 筆
-  const chunkSize = 30; // 每個 Slot 30 筆
-
-  for (let i = 0; i < LOG_SLOT_COUNT; i++) {
-    const chunk = trimmed.slice(i * chunkSize, (i + 1) * chunkSize);
-    if (chunk.length > 0) {
-      props.setProperty(`${LOG_SLOT_PREFIX}${i}`, JSON.stringify(chunk));
-    } else {
-      props.deleteProperty(`${LOG_SLOT_PREFIX}${i}`);
-    }
-  }
-
   try {
-    props.setProperty('SYSTEM_RECENT_LOGS', JSON.stringify(trimmed.slice(0, 20)));
-  } catch (e) {}
+    var seqRaw = props.getProperty('SYS_LOG_SEQ');
+    var seq = seqRaw ? (Number(seqRaw) || 0) : 0;
+    if (!seqRaw) {
+      try {
+        var existing = getLocalCachedLogs(props);
+        seq = existing.length;
+      } catch (e) { seq = 0; }
+    }
+    var slotIdx = Math.floor(seq / 30) % LOG_SLOT_COUNT;
+    var slotKey = LOG_SLOT_PREFIX + slotIdx;
+    var slot = [];
+    try {
+      var raw = props.getProperty(slotKey);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) slot = parsed;
+      }
+    } catch (e2) { slot = []; }
+    slot.push(logItem);
+    if (slot.length > 30) slot = slot.slice(slot.length - 30);
+    props.setProperty(slotKey, JSON.stringify(slot));
+    props.setProperty('SYS_LOG_SEQ', String(seq + 1));
+    // SYSTEM_RECENT_LOGS：保留最近 20 筆鏡像供舊讀取路徑使用（1 次小讀寫）
+    try {
+      var recent = [];
+      var rRaw = props.getProperty('SYSTEM_RECENT_LOGS');
+      if (rRaw) {
+        var rp = JSON.parse(rRaw);
+        if (Array.isArray(rp)) recent = rp;
+      }
+      recent.unshift(logItem);
+      props.setProperty('SYSTEM_RECENT_LOGS', JSON.stringify(recent.slice(0, 20)));
+    } catch (e3) {}
+  } catch (e) {
+    console.warn('appendToLocalCachedLogs 失敗（已忽略）:', e);
+  }
 }
 
 function saveCleanedCachedLogs(cleanedLogs, props) {
@@ -2194,7 +2366,7 @@ function purgeSystemLogsGist(props) {
   if (props.getProperty('GIST_LOGS_PERM_PURGED') === 'true') {
     return; // 🚀 已銷毀過，免發出外部昂貴網路請求，立省 1~2 秒
   }
-  const pat = props.getProperty('GITHUB_PAT');
+  const pat = getCachedProp_(props, 'GITHUB_PAT');
   const targetGists = [
     props.getProperty('SYSTEM_LOGS_GIST_ID'),
     '92c98283f346798d4b458428ccc72d95'
@@ -2279,7 +2451,16 @@ function initLogSheet() {
  */
 function getOrCreateWebPhotoSheet(props) {
   if (!props) props = PropertiesService.getScriptProperties();
-  const ss = getOrCreateLogSheet(props);
+  // 2026-12-11 Track B / Track D：唯讀開啟、永不建立。LOG_SHEET_ID 為空
+  // 或打不開時回 null（saveWebPhoto 會回傳 error 狀態），不再自動新建
+  // 試算表寫回 LOG_SHEET_ID；建表只走 initLogSheet 手動流程。
+  let ss = null;
+  try {
+    const _photoLogSheetId = props.getProperty('LOG_SHEET_ID');
+    if (_photoLogSheetId) {
+      try { ss = SpreadsheetApp.openById(_photoLogSheetId); } catch (openErr) { ss = null; }
+    }
+  } catch (e) { ss = null; }
   if (!ss) return null;
   let photoSheet = ss.getSheetByName('Web照片庫');
   if (!photoSheet) {
@@ -2469,7 +2650,7 @@ function getRecentLogsData(limit, days) {
   const targetLimit = limit ? Number(limit) : 500;
   const targetDays = (typeof days !== 'undefined' && days !== null) ? Number(days) : 30;
   const props = PropertiesService.getScriptProperties();
-  const pat = props.getProperty('GITHUB_PAT');
+  const pat = getCachedProp_(props, 'GITHUB_PAT');
 
   // 🛡️ 強制確保銷毀任何公開 Gist 日誌庫
   purgeSystemLogsGist(props);
@@ -2483,8 +2664,16 @@ function getRecentLogsData(limit, days) {
   }
 
   // 2. 備援：若有 Google Sheet 紀錄，雙向合併
+  // 2026-12-11 Track B / Track D：讀取路徑唯讀開啟、永不建立。
+  // LOG_SHEET_ID 為空或打不開時直接跳過 Sheet 合併，不再自動建表。
   try {
-    const ss = getOrCreateLogSheet(props);
+    let ss = null;
+    try {
+      const _readLogSheetId = props.getProperty('LOG_SHEET_ID');
+      if (_readLogSheetId) {
+        try { ss = SpreadsheetApp.openById(_readLogSheetId); } catch (openErr) { ss = null; }
+      }
+    } catch (e) { ss = null; }
     if (ss) {
       const sheet = ss.getSheets()[0];
       const lastRow = sheet.getLastRow();
@@ -2820,160 +3009,141 @@ function purgeOldAiQuotaProperties(props) {
   }
 }
 
-/**
- * 🧹 一次性清理已遷移的使用者快取 key (2026-12-10 遷移後遺留清理)
- * ------------------------------------------------------------------
- * ⚠️ 手動執行一次就好：在 GAS 編輯器裡直接執行本函式，不要在 doGet/doPost
- * 或任何自動流程裡呼叫它。執行前請確認新版程式 (含 userCache 層) 已部署，
- * 執行後請到「執行紀錄」看它印出的刪除數量，並確認屬性總數明顯下降。
- *
- * 安全規則：
- * - 只刪已遷移到 CacheService 的 key：LANGUAGE_ / PERSONA_ / CALORIE_GOAL_ /
- *   PROTEIN_GOAL_ / WATER_GOAL_ / CARBS_GOAL_ / FAT_GOAL_ / SHOW_CARBS_FAT_ /
- *   FASTING_ENABLED_ / FASTING_START_ / FASTING_END_ / FAVORITES_ /
- *   WEIGHT_LOGS_ / POOP_LOGS_ (以及 _GIST_ 變體)。
- * - 每個 key 只有在對應使用者的 Gist 確實存在時才刪 (USER_GIST_ 有登記，
- *   或 _GIST_<gistId> 的 gistId 出現在某個 USER_GIST_ 的值裡)，
- *   因為 Gist 是這些資料的唯一真相來源；刪掉 Properties 舊 key 後，
- *   下次讀取會走 Gist 回填 Cache，不會遺失資料。
- * - 絕不刪除：USER_GIST_ (Gist 指標，所有權校驗用)、DIET_LOGS_、
- *   USER_NAME_、任何設定/金鑰、AI_QUOTA_、SYS_LOG_SLOT_、RPM_*。
- */
-function cleanupMigratedUserProperties(props) {
+
+// AI 用量共用讀寫（單次讀 → 記憶體內更新 → 單次寫）
+function readRpmWindow_(cache, props) {
+  var windowKey = 'RPM_TIMESTAMPS_WINDOW';
+  var timestamps = [];
+  var fromCache = false;
   try {
-    const p = props || PropertiesService.getScriptProperties();
-    const allProps = p.getProperties();
-    const keys = Object.keys(allProps);
-
-    // 先收集所有已登記的 Gist ID (USER_GIST_<userId> 的值)
-    const registeredGists = {};
-    keys.forEach(function (k) {
-      if (k.indexOf('USER_GIST_') === 0 && allProps[k]) registeredGists[allProps[k]] = true;
-    });
-
-    const MIGRATED_PREFIXES = [
-      'LANGUAGE_', 'PERSONA_',
-      'CALORIE_GOAL_', 'PROTEIN_GOAL_', 'WATER_GOAL_', 'CARBS_GOAL_', 'FAT_GOAL_',
-      'SHOW_CARBS_FAT_', 'FASTING_ENABLED_', 'FASTING_START_', 'FASTING_END_',
-      'FAVORITES_', 'WEIGHT_LOGS_', 'POOP_LOGS_'
-    ];
-
-    let deleted = 0;
-    let skippedNoGist = 0;
-    keys.forEach(function (k) {
-      const hit = MIGRATED_PREFIXES.some(function (pre) { return k.indexOf(pre) === 0; });
-      if (!hit) return;
-      // _GIST_<gistId> 變體：gistId 是 key 的最後一段
-      const gistMatch = /_GIST_([^_]+)$/.exec(k);
-      let hasGist = false;
-      if (gistMatch) {
-        hasGist = !!registeredGists[gistMatch[1]];
-      } else {
-        // <PREFIX><userId>：userId 是去掉前綴後的整段
-        const pre = MIGRATED_PREFIXES.find(function (pr) { return k.indexOf(pr) === 0; });
-        const uid = k.slice(pre.length);
-        hasGist = !!allProps['USER_GIST_' + uid];
-      }
-      if (!hasGist) { skippedNoGist++; return; }
-      p.deleteProperty(k);
-      deleted++;
-    });
-
-    console.log('🧹 [遷移清理] 已刪除 ' + deleted + ' 個舊版使用者快取 key，跳過 ' + skippedNoGist + ' 個 (無對應 Gist，不敢刪)，目前屬性總數：' + Object.keys(p.getProperties()).length);
-    return { deleted: deleted, skippedNoGist: skippedNoGist, remaining: Object.keys(p.getProperties()).length };
-  } catch (e) {
-    console.warn('清理已遷移使用者屬性失敗:', e);
-    return { deleted: 0, skippedNoGist: 0, remaining: -1, error: String(e) };
+    var rawWindow = cache.get(windowKey);
+    if (rawWindow) {
+      timestamps = JSON.parse(rawWindow);
+      fromCache = true;
+    } else {
+      var rawProp = props.getProperty('RPM_BACKUP_WINDOW');
+      if (rawProp) timestamps = JSON.parse(rawProp);
+    }
+  } catch (e) {}
+  var now = Date.now();
+  var cutoff = now - 60000;
+  timestamps = (Array.isArray(timestamps) ? timestamps : []).filter(function(t) { return t > cutoff; });
+  return { timestamps: timestamps, fromCache: fromCache, now: now };
+}
+function writeRpmWindow_(cache, props, timestamps, fromCache) {
+  try { cache.put('RPM_TIMESTAMPS_WINDOW', JSON.stringify(timestamps), 180); } catch (e) {}
+  // RPM_BACKUP_WINDOW 只在 Cache miss 時寫（舊版每次嘗試都寫 Properties）
+  if (!fromCache) {
+    try { props.setProperty('RPM_BACKUP_WINDOW', JSON.stringify(timestamps.slice(-30))); } catch (e2) {}
   }
+}
+function readQuotaStats_(props, today) {
+  var key = 'AI_QUOTA_' + today;
+  var raw = null;
+  try { raw = props.getProperty(key); } catch (e) {}
+  var stats = null;
+  try { stats = raw ? JSON.parse(raw) : null; } catch (e2) { stats = null; }
+  if (!stats || typeof stats !== 'object') stats = { count: 0, success: 0, fail: 0, models: {}, recentErrors: [] };
+  if (!stats.models) stats.models = {};
+  if (!Array.isArray(stats.recentErrors)) stats.recentErrors = [];
+  return { stats: stats, key: key };
+}
+function maybePurgeOldAiQuota_(props, today) {
+  // 舊版每次記用量都做一次 getProperties() 全掃描；新版每天只做一次
+  //（Cache 防抖旗標，與 cleanExpiredDailyDietLogs 同款做法）
+  try {
+    var cache = CacheService.getScriptCache();
+    var flag = 'AI_QUOTA_PURGE_' + today;
+    if (cache.get(flag)) return;
+    purgeOldAiQuotaProperties(props);
+    try { cache.put(flag, 'done', 21600); } catch (e) {}
+  } catch (e) {}
 }
 
 function recordAiUsageAttempt(model, isSuccess, props) {
+  // 2026-12-11 Track B：單次讀 → 記憶體內更新 → 單次寫；purge 每天只做一次。
+  // 計數語意改變：AI_QUOTA_.count / success / fail 只計「使用者請求」
+  //（一次請求就算串 6 個模型也只算 1 次，見 recordAiUsageSuccess /
+  // recordAiUsageConsolidatedFailure）；模型嘗試次數改計在 stats.attempts
+  // 與 stats.models[m].count。RPM 視窗仍按實際 API 呼叫次數計，
+  // 因為它量的是真實呼叫速率。isSuccess=true 的舊呼叫仍照舊計一次請求。
   try {
     const p = props || PropertiesService.getScriptProperties();
     const cache = CacheService.getScriptCache();
-    const now = Date.now();
-    const cutoff = now - 60000;
-
-    // 1. 滾動 60 秒 RPM 視窗統計
-    const windowKey = 'RPM_TIMESTAMPS_WINDOW';
-    let timestamps = [];
-    try {
-      const rawWindow = cache.get(windowKey);
-      if (rawWindow) {
-        timestamps = JSON.parse(rawWindow);
-      } else {
-        const rawProp = p.getProperty('RPM_BACKUP_WINDOW');
-        if (rawProp) timestamps = JSON.parse(rawProp);
-      }
-    } catch (e) {}
-    timestamps = (Array.isArray(timestamps) ? timestamps : []).filter(function(t) { return t > cutoff; });
-    timestamps.push(now);
-    
-    try {
-      cache.put(windowKey, JSON.stringify(timestamps), 180);
-    } catch (e) {}
-    try {
-      p.setProperty('RPM_BACKUP_WINDOW', JSON.stringify(timestamps.slice(-30)));
-    } catch (e) {}
-
-    // 2. 當日配額統計（記錄單一嘗試計數，但不記錄至 recentErrors，避免單次重試造成重複報警）
-    const today = getTodayDateString();
-    const key = 'AI_QUOTA_' + today;
-    const raw = p.getProperty(key);
-    let stats = raw ? JSON.parse(raw) : { count: 0, success: 0, fail: 0, models: {}, recentErrors: [] };
-    if (!stats.models) stats.models = {};
-
-    stats.count = (stats.count || 0) + 1;
     const m = String(model || 'gemini-2.5-flash-lite');
+
+    // 1. 滾動 60 秒 RPM 視窗統計（按實際 API 呼叫）
+    const rpm = readRpmWindow_(cache, p);
+    rpm.timestamps.push(rpm.now);
+    writeRpmWindow_(cache, p, rpm.timestamps, rpm.fromCache);
+
+    // 2. 當日配額統計（單次讀寫）
+    const today = getTodayDateString();
+    const q = readQuotaStats_(p, today);
+    const stats = q.stats;
+    stats.attempts = (stats.attempts || 0) + 1;
     if (!stats.models[m]) stats.models[m] = { count: 0, success: 0, fail: 0 };
     stats.models[m].count = (stats.models[m].count || 0) + 1;
 
     if (isSuccess) {
+      stats.count = (stats.count || 0) + 1;
       stats.success = (stats.success || 0) + 1;
       stats.models[m].success = (stats.models[m].success || 0) + 1;
       stats.lastSuccessfulModel = m;
     } else {
-      stats.fail = (stats.fail || 0) + 1;
       stats.models[m].fail = (stats.models[m].fail || 0) + 1;
     }
 
     stats.lastUpdated = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
-    p.setProperty(key, JSON.stringify(stats));
-    // 每次記用量時順便清掉 7 天以前的舊紀錄，避免屬性無限累積
-    purgeOldAiQuotaProperties(p);
+    p.setProperty(q.key, JSON.stringify(stats));
+    maybePurgeOldAiQuota_(p, today);
   } catch (e) {
     console.warn('記錄單次 AI 嘗試失敗:', e);
   }
 }
 
 function recordAiUsageSuccess(model, props, meta) {
+  // 2026-12-11 Track B：舊版先調 recordAiUsageAttempt（已寫一次 AI_QUOTA_），
+  // 再重讀重寫同一 key 只為補 lastSuccessfulModel/currentModel。
+  // 新版一次讀寫完成：一次使用者請求 = count +1、success +1、attempts +1。
   try {
-    recordAiUsageAttempt(model, true, props);
     const p = props || PropertiesService.getScriptProperties();
+    const cache = CacheService.getScriptCache();
+    const m = String(model || 'gemini-2.5-flash-lite');
+
+    const rpm = readRpmWindow_(cache, p);
+    rpm.timestamps.push(rpm.now);
+    writeRpmWindow_(cache, p, rpm.timestamps, rpm.fromCache);
+
     const today = getTodayDateString();
-    const key = 'AI_QUOTA_' + today;
-    const raw = p.getProperty(key);
-    if (raw) {
-      const stats = JSON.parse(raw);
-      const m = String(model || 'gemini-2.5-flash-lite');
-      stats.lastSuccessfulModel = m;
-      stats.currentModel = m;
-      stats.lastUpdated = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
-      p.setProperty(key, JSON.stringify(stats));
-    }
+    const q = readQuotaStats_(p, today);
+    const stats = q.stats;
+    stats.attempts = (stats.attempts || 0) + 1;
+    stats.count = (stats.count || 0) + 1;
+    stats.success = (stats.success || 0) + 1;
+    if (!stats.models[m]) stats.models[m] = { count: 0, success: 0, fail: 0 };
+    stats.models[m].count = (stats.models[m].count || 0) + 1;
+    stats.models[m].success = (stats.models[m].success || 0) + 1;
+    stats.lastSuccessfulModel = m;
+    stats.currentModel = m;
+    stats.lastUpdated = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
+    p.setProperty(q.key, JSON.stringify(stats));
+    maybePurgeOldAiQuota_(p, today);
   } catch (e) {
     console.warn('記錄 AI 成功模型失敗:', e);
   }
 }
 
 function recordAiUsageConsolidatedFailure(models, props, consolidatedError, callerInfo) {
+  // 2026-12-11 Track B：單次讀寫。一次全模型失敗的使用者請求 =
+  // count +1、fail +1（各模型嘗試已由 recordAiUsageAttempt 計在 attempts）。
   try {
     const p = props || PropertiesService.getScriptProperties();
     const today = getTodayDateString();
-    const key = 'AI_QUOTA_' + today;
-    const raw = p.getProperty(key);
-    let stats = raw ? JSON.parse(raw) : { count: 0, success: 0, fail: 0, models: {}, recentErrors: [] };
-    if (!Array.isArray(stats.recentErrors)) stats.recentErrors = [];
+    const q = readQuotaStats_(p, today);
+    const stats = q.stats;
+    stats.count = (stats.count || 0) + 1;
+    stats.fail = (stats.fail || 0) + 1;
 
     let callerName = '';
     let callerId = '';
@@ -3003,7 +3173,7 @@ function recordAiUsageConsolidatedFailure(models, props, consolidatedError, call
     if (stats.recentErrors.length > 20) stats.recentErrors = stats.recentErrors.slice(0, 20);
 
     stats.lastUpdated = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
-    p.setProperty(key, JSON.stringify(stats));
+    p.setProperty(q.key, JSON.stringify(stats));
   } catch (e) {
     console.warn('記錄收斂錯誤失敗:', e);
   }
@@ -3031,18 +3201,8 @@ function getAiQuotaStats(props) {
     const now = Date.now();
     const cutoff = now - 60000;
 
-    const windowKey = 'RPM_TIMESTAMPS_WINDOW';
-    let timestamps = [];
-    try {
-      const rawWindow = cache.get(windowKey);
-      if (rawWindow) {
-        timestamps = JSON.parse(rawWindow);
-      } else {
-        const rawProp = p.getProperty('RPM_BACKUP_WINDOW');
-        if (rawProp) timestamps = JSON.parse(rawProp);
-      }
-    } catch (e) {}
-    timestamps = (Array.isArray(timestamps) ? timestamps : []).filter(function(t) { return t > cutoff; });
+    const rpm = readRpmWindow_(cache, p);
+    const timestamps = rpm.timestamps;
 
     const currentRpm = timestamps.length;
     const rpmLimit = 15;
@@ -3054,6 +3214,7 @@ function getAiQuotaStats(props) {
     let stats = raw ? JSON.parse(raw) : { count: 0, success: 0, fail: 0, models: {}, recentErrors: [] };
 
     const used = stats.count || 0;
+    const attempts = stats.attempts || 0;
     const successCount = stats.success || 0;
     const failCount = stats.fail || 0;
     const limit = 1500;
@@ -3074,6 +3235,7 @@ function getAiQuotaStats(props) {
       limit: limit,
       max: limit,
       used: used,
+      attempts: attempts,
       successCount: successCount,
       failCount: failCount,
       totalCalls: totalCalls,
@@ -3098,6 +3260,7 @@ function getAiQuotaStats(props) {
       limit: 1500,
       max: 1500,
       used: 0,
+      attempts: 0,
       successCount: 0,
       failCount: 0,
       totalCalls: 0,

@@ -6,7 +6,7 @@ import { db } from '../db';
 import { t, getLanguage } from '../lib/translations';
 import { getOrCreateClientId } from '../lib/syncService';
 import { getCurrentGistId, uploadToGist } from '../lib/gistService';
-import { createWebAIPayload } from '../lib/gemini';
+import { createSignedWebAIPayload } from '../lib/gemini';
 
 const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbxmQC8f0NxOKRAIuLTSTVC-Vinf9lmU0cnb1akR5oKUEYD-3h7XjFV8Zm_LPkv_kdQo/exec';
 
@@ -326,7 +326,7 @@ export default function NextMealRecommendationModal({
         mealPeriod: stats.period,
         seed: seed
       };
-      const signedPayload = createWebAIPayload(rawPayload);
+      const signedPayload = await createSignedWebAIPayload(rawPayload);
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8500);

@@ -4,9 +4,37 @@
  * ========================================================
  */
 
+// ========================================================
+// ✅ 單一事實來源：經驗證可用的 Gemini 模型清單 (2026-12-11 審計修復)
+// Winnie 明確要求保留「長輪換清單」（免費層每模型各有配額），只替換
+// 不存在 / 已棄用的名稱，絕不縮短清單。
+// canonical 清單 = TEXT(6) + VISION(7) 交集驗證後的好名稱，7 個：
+// - gemini-3.5-flash-lite / gemini-3.1-flash-lite：免費層額度最高
+// - gemini-flash-lite-latest：官方最新 Flash-Lite 別名，保底
+// - gemini-3.6-flash / gemini-3.8-flash / gemini-3-flash：真實存在，Stable
+// - gemini-2.5-flash-lite：真實存在，未棄用
+// 已排除：gemini-3.5-flash（2026-10-08 起棄用，導向 3.6-flash）、
+// gemini-2.5-flash（2026-12-01 起棄用，導向 3.5-flash-lite）、
+// gemini-2.0-flash、gemini-1.5-flash、gemini-3.7-flash（不存在）。
+// ⚠️ gemini-3.1-flash-lite 預定 2027-05-07 退役，2027-04 前務必再查核
+// 並替換；屆時請以官方模型清單為準。
+// 注意：RPD 每日額度是「以 Google Cloud 專案計」，不是以金鑰計；清單再長，
+// 每天的總額度仍是各模型額度相加的上限。想大幅提高上限只能開通計費升 Tier 1。
+// 額度數字以 Winnie 自己 AI Studio 專案為準，請到 AI Studio > Rate limits 查看。
+const CANONICAL_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-3-flash',
+  'gemini-2.5-flash-lite'
+];
+
 // 📸 視覺照片辨識模型清單 (必須為 Multimodal 模型，優先使用 RPD 500 之 3.1-flash-lite 與 3.5-flash-lite)
 // 2026-12-10 修訂：只移除不存在 / 已棄用的型號，其餘真實模型全部保留作備援。
 // 已移除：gemini-3.5-flash、gemini-3.7-flash (官方清單上不存在)、gemini-2.5-flash (已棄用)。
+// 2026-12-11：此清單已驗證無誤，不動（審計 item 7）。
 const VISION_GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
@@ -42,24 +70,23 @@ const TEXT_GEMINI_MODELS = [
 ];
 
 // 🐼 教練諮詢與即時通話模型清單 (優先使用 3.1-flash-lite 與 3.5-flash-lite)
-const ADVICE_GEMINI_MODELS = [
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
-  'gemini-2.5-flash'
-];
+// 2026-12-11 審計修復 (item 7)：移除已棄用 gemini-3.5-flash、gemini-2.5-flash，
+// 改用 canonical 單一來源清單（7 個，長度不變、只換壞名）。
+const ADVICE_GEMINI_MODELS = CANONICAL_GEMINI_MODELS.slice();
 
 // 🎙️ 語音多模態辨識模型清單 (必須支援 Audio 多模態輸入，優先使用 RPD 500 之 3.5-flash-lite / 3.1-flash-lite)
+// 2026-12-11 審計修復 (item 7)：移除已棄用 gemini-3.5-flash、gemini-2.5-flash、
+// gemini-2.0-flash、gemini-1.5-flash；保留真實存在的語音轉文字模型
+// gemini-3.5-transcribe，並補 canonical flash-lite/flash 模型保持長清單（8 個）。
 const AUDIO_GEMINI_MODELS = [
+  'gemini-3.5-transcribe',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-3.5-transcribe',
-  'gemini-3.5-flash',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-1.5-flash'
+  'gemini-flash-lite-latest',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-3-flash',
+  'gemini-2.5-flash-lite'
 ];
 
 // 🔄 通用預設模型清單 (相容性與全域預設)

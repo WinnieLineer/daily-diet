@@ -153,6 +153,21 @@ function generateDashboardHtml() {
 }
 
 /**
+ * 唯讀開啟 Log Sheet（永不建立）：2026-12-11 整合修復，沿用 Track B / Track D
+ * 在 02_Database.js 的做法。LOG_SHEET_ID 為空或打不開時回 null（兩處呼叫端
+ * 皆已處理 null）；建表只走 initLogSheet 手動流程。一次性修復函式改用此函式，
+ * 避免誤觸 getOrCreateLogSheet 自動建表並覆寫 LOG_SHEET_ID。
+ */
+function getLogSheetReadOnly_(props) {
+  try {
+    if (!props) props = PropertiesService.getScriptProperties();
+    const id = props.getProperty('LOG_SHEET_ID');
+    if (!id) return null;
+    try { return SpreadsheetApp.openById(id); } catch (openErr) { return null; }
+  } catch (e) { return null; }
+}
+
+/**
  * ========================================================
  * 🛠️ 一次性歷史資料修復：將 Google Sheets 中食物名稱誤存為
  *    userName 的舊日誌列，統一修正為「Winnie Lin」
@@ -163,7 +178,7 @@ function generateDashboardHtml() {
  */
 function fixLegacyFoodNameUsers() {
   const props = PropertiesService.getScriptProperties();
-  const ss = getOrCreateLogSheet(props);
+  const ss = getLogSheetReadOnly_(props);
   if (!ss) {
     Logger.log('❌ 無法取得 Log Sheet，請確認 LOG_SHEET_ID 已設定。');
     return;
@@ -281,7 +296,7 @@ function deleteInvalidUserNameLogs(props) {
            str.startsWith('line_api');
   };
 
-  const ss = getOrCreateLogSheet(props);
+  const ss = getLogSheetReadOnly_(props);
   let deletedCount = 0;
   const deletedSamples = [];
 

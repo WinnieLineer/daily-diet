@@ -441,12 +441,14 @@ function sendOtpToAdmin(otpCode, configuredUser, props) {
   }
 
   // 2.2 Web3Forms 第三方備援通道 (雙重保險防單點失效)
-  try {
+  // key 未設定時不發送，避免把 OTP 明文送去被拒（getWeb3FormsAccessKey_ 內已 warn）。
+  const web3Key = getWeb3FormsAccessKey_(props);
+  if (web3Key) try {
     const web3Res = UrlFetchApp.fetch('https://api.web3forms.com/submit', {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify({
-        access_key: '72d7f10c-b6c8-42f2-9c40-fc5fac45cad0',
+        access_key: web3Key,
         subject: `🔐 [Daily-Diet OTP] 後台登入動態驗證碼：${otpCode}`,
         from_name: 'Daily-Diet 2FA 驗證中心',
         otp_code: otpCode,
@@ -475,6 +477,15 @@ function sendOtpToAdmin(otpCode, configuredUser, props) {
 /**
  * 🛡️ 統整維護者身分驗證與 OTP 雙重認證處理函式
  */
+
+/** 遮罩 email（共用）：原本在 OTP 發送與重發兩個分支內各定義一次，內容完全相同。 */
+function formatMaskedEmail_(email) {
+  if (!email || !email.includes('@')) return 'mai***@winnie-lin.space';
+  const parts = email.split('@');
+  const prefix = parts[0].length > 2 ? parts[0].slice(0, 3) : parts[0].slice(0, 1);
+  return `${prefix}***@${parts[1]}`;
+}
+
 function handleMaintainerAuthActions(action, paramData, props) {
   const cache = CacheService.getScriptCache();
   const failKey = 'MAINTAINER_AUTH_FAIL_COUNT';
@@ -542,14 +553,7 @@ function handleMaintainerAuthActions(action, paramData, props) {
             ? dispatchResult.candidateEmails
             : ['maintainer@winnie-lin.space']);
 
-      function formatMaskedEmail(email) {
-        if (!email || !email.includes('@')) return 'mai***@winnie-lin.space';
-        const parts = email.split('@');
-        const prefix = parts[0].length > 2 ? parts[0].slice(0, 3) : parts[0].slice(0, 1);
-        return `${prefix}***@${parts[1]}`;
-      }
-
-      const maskedEmailDisplay = [...new Set(notifiedList.map(formatMaskedEmail))].join(', ');
+      const maskedEmailDisplay = [...new Set(notifiedList.map(formatMaskedEmail_))].join(', ');
       const rawTargetDisplay = notifiedList.join(', ');
 
       return {
@@ -675,14 +679,7 @@ function handleMaintainerAuthActions(action, paramData, props) {
           ? dispatchResult.candidateEmails
           : ['maintainer@winnie-lin.space']);
 
-    function formatMaskedEmail(email) {
-      if (!email || !email.includes('@')) return 'mai***@winnie-lin.space';
-      const parts = email.split('@');
-      const prefix = parts[0].length > 2 ? parts[0].slice(0, 3) : parts[0].slice(0, 1);
-      return `${prefix}***@${parts[1]}`;
-    }
-
-    const maskedEmailDisplay = [...new Set(notifiedList.map(formatMaskedEmail))].join(', ');
+    const maskedEmailDisplay = [...new Set(notifiedList.map(formatMaskedEmail_))].join(', ');
     const rawTargetDisplay = notifiedList.join(', ');
 
     return {
@@ -697,6 +694,30 @@ function handleMaintainerAuthActions(action, paramData, props) {
   }
 
   return null;
+}
+
+/**
+* 🎫 Web AI 短效權杖索取端點的共用回應（doGet / doPost 皆用）。
+* 前端以 GET ?action=mintWebAiToken 索取（5 秒超時），回傳
+* {status:'ok', data:{token, timestamp, nonce, expiresInSec}}；
+* 前端以 json?.data || json 讀取。WEB_AI_SECRET 未設定時 mintWebAiToken()
+* 會 throw，此處轉為 {status:'error'}（前端 fail-closed，不以無簽章呼叫 AI）。
+* 注意：此端點不需維護者驗證——權杖本身只有 5 分鐘效期且綁 timestamp +
+* nonce，驗證在 verifyWebAIRequest 做；但請勿在此回傳 secret 本身。
+*/
+function mintWebAiTokenResponse_(props) {
+  try {
+    if (typeof mintWebAiToken !== 'function') {
+      throw new Error('mintWebAiToken 未定義（03_AiService.js 未部署）');
+    }
+    const issued = mintWebAiToken(props);
+    return ContentService.createTextOutput(JSON.stringify({ status: 'ok', data: issued }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (mintErr) {
+    console.error('🚨 [Web AI] 簽發權杖失敗:', mintErr);
+    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: mintErr.message || '無法簽發 Web AI 權杖' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
 }
 
 function doGet(e) {
@@ -735,6 +756,12 @@ function doGet(e) {
       const authRes = handleMaintainerAuthActions(action, paramData, props);
       return ContentService.createTextOutput(JSON.stringify(authRes))
         .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 🎫 0.15 Web AI 短效權杖索取 (GET 支援；前端 fetchWebAiToken 以
+    // GET ?action=mintWebAiToken 索取，5 秒超時；見 mintWebAiTokenResponse_)
+    if (action === 'mintWebAiToken') {
+      return mintWebAiTokenResponse_(props);
     }
 
     // 📬 0.2 Web 用戶反饋 / 問題回報端點 (GET 支援，具備 Cache 5 分鐘冷卻鎖與長度截斷防護)
@@ -867,7 +894,7 @@ function doGet(e) {
     }
 
     // 🛡️ 0.3 Gist 所有權安全校驗：防範跨用戶資料串聯與越權存取 (IDOR)
-    if (incomingGist && !verifyGistOwnership(incomingGist, userId, props)) {
+    if (incomingGist && !verifyGistOwnershipFast_(incomingGist, userId, props)) {
       console.warn(`🚨 [Gist 越權存取拒絕 (GET)] 用戶 ${userId || '匿名/Web'} 企圖存取非授權 Gist: ${incomingGist}`);
       return ContentService.createTextOutput(JSON.stringify({ 
         status: 'error', 
@@ -986,7 +1013,7 @@ function doGet(e) {
     // 1. 查詢/綁定個人 Gist ID
     if (action === 'getGistId' && userId) {
       if (incomingGist && !isGenericUserId(userId)) {
-        if (!verifyGistOwnership(incomingGist, userId, props)) {
+        if (!verifyGistOwnershipFast_(incomingGist, userId, props)) {
           return ContentService.createTextOutput(JSON.stringify({
             status: 'error',
             code: 'FORBIDDEN',
@@ -1056,7 +1083,7 @@ function doGet(e) {
     // 2. 查詢個人今日飲食紀錄、目標與 Gist (支援 Web App 開啟時即時雙向同步)
     if (action === 'getLogs' && userId) {
       if (incomingGist && !isGenericUserId(userId)) {
-        if (!verifyGistOwnership(incomingGist, userId, props)) {
+        if (!verifyGistOwnershipFast_(incomingGist, userId, props)) {
           return ContentService.createTextOutput(JSON.stringify({
             status: 'error',
             code: 'FORBIDDEN',
@@ -1618,6 +1645,71 @@ function doGet(e) {
 // 📩 2. doPost(e) - LINE Webhook 事件處理核心
 // ========================================================
 
+// AI cascade 預算（毫秒）：LINE 回覆 token 約 30 秒到期，LINE 側留 12 秒給
+// cascade，剩餘時間給回覆 + 寫檔；Web API 呼叫無回覆 token 壓力，用 20 秒。
+// 所有呼叫端必須明確傳入，不得依賴預設值（見 03_AiService.js cascade）。
+var LINE_AI_BUDGET_MS = 12000;
+var WEB_AI_BUDGET_MS = 20000;
+// LINE 去重快取 TTL（秒）：與平台側 PLATFORM_DEDUP_TTL_SEC 統一為 600 秒。
+var LINE_DEDUP_TTL_SEC = 600;
+
+/**
+* LINE 去重標記（check → 處理 → 成功才標記；失敗不標記，LINE 重試可再跑）。
+* 鍵一律先 SHA-256 再取前 64 字元，取代舊的 .slice(0, 100) 直接截斷。
+* 寫入時以 LockService 短鎖序列化；但 check → 處理 → mark 仍有競態窗口，
+* 真正的防重複靠 saveMealLog 以餐點 id（= 事件時間戳）做 upsert。
+*/
+function lineDedupKey_(eventUniqueId) {
+try {
+var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(eventUniqueId || ''));
+var hex = [];
+for (var i = 0; i < digest.length; i++) {
+var v = digest[i] & 0xff;
+hex.push((v < 16 ? '0' : '') + v.toString(16));
+}
+return 'LINE_EVENT_SEEN_' + hex.join('').slice(0, 64);
+} catch (e) {
+return ('LINE_EVENT_SEEN_' + String(eventUniqueId || '')).slice(0, 100);
+}
+}
+
+function lineMarkEventSeen_(cacheKey, ttlSec) {
+if (!cacheKey) return;
+var lock = null;
+try {
+lock = LockService.getScriptLock();
+lock.tryLock(2000);
+} catch (lockErr) {
+console.warn('⚠️ [LINE 去重] 取得去重鎖失敗，仍繼續標記:', lockErr);
+}
+try {
+CacheService.getScriptCache().put(cacheKey, 'processed', ttlSec || LINE_DEDUP_TTL_SEC);
+} catch (e) {
+console.warn('⚠️ [LINE 去重] 標記快取異常:', e);
+} finally {
+try { if (lock) lock.releaseLock(); } catch (relErr) {}
+}
+}
+
+/**
+* Web3Forms access_key 改由 Script Properties 讀取（屬性名 WEB3FORMS_ACCESS_KEY），
+* 程式碼內不再寫死金鑰。未設定時回空字串，呼叫端應跳過 Web3Forms 備援
+* （只留 console.warn），不可用假 key 送出。
+* 設定方式：GAS 編輯器 → 專案設定 → 指令碼屬性，新增 WEB3FORMS_ACCESS_KEY，
+* 值為原本寫在程式碼裡的那把 key（見 git 歷史 / 已部署 v508 的程式碼）。
+*/
+function getWeb3FormsAccessKey_(props) {
+try {
+if (!props) props = PropertiesService.getScriptProperties();
+const key = props.getProperty('WEB3FORMS_ACCESS_KEY') || '';
+if (!key) console.warn('⚠️ WEB3FORMS_ACCESS_KEY 未設定，跳過 Web3Forms 備援通道（主通道 MailApp / sendSystemEmail 不受影響）');
+return key;
+} catch (e) {
+console.warn('⚠️ 讀取 WEB3FORMS_ACCESS_KEY 失敗:', e);
+return '';
+}
+}
+
 function doPost(e) {
   if (!e || !e.postData || !e.postData.contents) {
     return ContentService.createTextOutput(JSON.stringify({ status: 'ok' }))
@@ -1625,6 +1717,10 @@ function doPost(e) {
   }
 
   const props = PropertiesService.getScriptProperties();
+
+  // ⏱️ 全域期限錨點：doPost 進來的時間；LINE 回覆 token 約 30 秒到期，
+  // AI 呼叫前會檢查已耗時，超限就不開新 cascade，改回短訊請用戶重傳。
+  const t0 = Date.now();
 
   let currentReplyToken = null;
   let currentToken = null;
@@ -1638,6 +1734,14 @@ function doPost(e) {
     try {
       data = JSON.parse(e.postData.contents);
     } catch (parseErr) {
+      // JSON 解析失敗不可靜默回 ok：記下錯誤與原始 body 前 200 字，否則
+      // 格式錯誤的 webhook 在監控裡完全看不見。
+      console.error("🚨 [doPost] 請求 Body JSON 解析失敗:", parseErr, String(e.postData.contents || '').slice(0, 200));
+      try {
+        recordSystemLog('Webhook解析失敗', 'system', String(e.postData.contents || '').slice(0, 200), String(parseErr && parseErr.message || parseErr), '請求 Body 不是合法 JSON，已略過', '系統');
+      } catch (logErr) {
+        console.warn('⚠️ [doPost] 解析失敗日誌寫入失敗:', logErr);
+      }
       data = {};
     }
 
@@ -1660,6 +1764,12 @@ function doPost(e) {
       const authRes = handleMaintainerAuthActions(action, paramData, props);
       return ContentService.createTextOutput(JSON.stringify(authRes))
         .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 🎫 0.15 Web AI 短效權杖索取 (POST 支援；與 doGet 的 mintWebAiToken
+    // 分支相同，前端主要用 GET，此處備援 POST 呼叫；見 mintWebAiTokenResponse_)
+    if (action === 'mintWebAiToken') {
+      return mintWebAiTokenResponse_(props);
     }
 
     // 📢 0.2 管理員測試推播維護公告 (僅推播至指定管理員帳號，絕不外流)
@@ -1743,7 +1853,7 @@ function doPost(e) {
             ? `🎉 【全員公告廣播成功】\nGemini 核心修復與故障致歉卡片已送達全體 LINE 好友！\n📊 狀態：HTTP ${bRes.code}\n本月發送額度：已用 ${quotaData.usedMessages} / 總額度 ${quotaData.totalQuota}`
             : `⚠️ 【全員廣播失敗或受限】\n狀態碼：${bRes.code}\n回應：${bRes.response || bRes.error}`;
           pushTextMessage(adminId, reportText, CHANNEL_ACCESS_TOKEN, props);
-        } catch (_) {}
+        } catch (notifyErr) { console.warn('⚠️ [廣播] 管理員回報推播失敗:', notifyErr); }
       }
 
       recordSystemLog('LINE官方全員廣播', adminId, 'broadcastFlexMessage', JSON.stringify(bRes), bRes.success ? '全體用戶公告廣播成功' : '廣播失敗', '系統核心');
@@ -1806,6 +1916,27 @@ function doPost(e) {
         message: 'GEMINI_API_KEY 已成功更新！', 
         test: testRes 
       })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 🩺 0.35 平台傳送健康診斷（維護者限定）：回傳 Graph API 版本、
+    // Messenger / WhatsApp token 是否已設定、本小時傳送失敗次數與最近一次失敗。
+    // 不回傳任何 token / secret 值。呼叫方式與 getGeminiStatus 相同（維護者密碼或 session token）。
+    if (action === 'getPlatformSendHealth') {
+      const incomingPass = String(data?.pass || data?.password || data?.token || e?.parameter?.pass || e?.parameter?.password || e?.parameter?.token || '').trim();
+      const configuredPass = props.getProperty('MAINTAINER_PASS') || props.getProperty('MAINTAINER_PASSWORD');
+      const configuredUser = (props.getProperty('MAINTAINER_USER') || 'Winnie').trim();
+      const todayToken = generateSessionToken(configuredUser, configuredPass, 0);
+      const yesterdayToken = generateSessionToken(configuredUser, configuredPass, -1);
+      const isAuthValid = incomingPass && (incomingPass === configuredPass || incomingPass === todayToken || incomingPass === yesterdayToken);
+      if (!isAuthValid) {
+        return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '未經授權：維護者密碼或權杖錯誤' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      const health = (typeof platformGetSendHealth_ === 'function')
+        ? platformGetSendHealth_(props)
+        : { graphApiVersion: 'unknown', tokensConfigured: {}, hourFailures: -1, lastFailure: null };
+      return ContentService.createTextOutput(JSON.stringify({ status: 'ok', ...health }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
 
     // 📬 0.2 Web 用戶反饋 / 問題回報端點 (POST 支援，具備 Cache 5 分鐘冷卻鎖與長度截斷防護)
@@ -2200,7 +2331,7 @@ function doPost(e) {
       }
 
       // Gist 所有權校驗防護
-      if (typeof verifyGistOwnership === 'function' && !verifyGistOwnership(targetGistId, userId, props)) {
+      if (typeof verifyGistOwnershipFast_ === 'function' && !verifyGistOwnershipFast_(targetGistId, userId, props)) {
         return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '無權銷毀此 Gist (所有權校驗失敗)' }))
           .setMimeType(ContentService.MimeType.JSON);
       }
@@ -2260,7 +2391,7 @@ function doPost(e) {
       const incomingGist = data?.gistId || e?.parameter?.gistId || '';
 
       // 🛡️ 驗證傳入之 Gist 是否合法
-      if (incomingGist && !verifyGistOwnership(incomingGist, webUserId, props)) {
+      if (incomingGist && !verifyGistOwnershipFast_(incomingGist, webUserId, props)) {
         console.warn(`🚨 [Gist 越權存取拒絕 (Web AI)] 用戶 ${webUserId || '匿名/Web'} 企圖關聯非授權 Gist: ${incomingGist}`);
         return ContentService.createTextOutput(JSON.stringify({ 
           status: 'error', 
@@ -2404,6 +2535,15 @@ function doPost(e) {
     }
 
     // 🛡️ LINE Webhook 事件安全驗證
+    // GAS 限制說明：doPost(e) 拿不到 HTTP 標頭，因此 X-Line-Signature 無法在
+    // GAS 內驗證；verifyLineSignature() 保留給未來移到可讀標頭的後端使用，
+    // 目前沒有呼叫端。現行防護只有下面這道 URL secret：LINE Developers
+    // Console 的 Webhook URL 必須帶 ?secret=<LINE_CHANNEL_SECRET 屬性值>
+    // （或 ?token=），且 REQUIRE_WEBHOOK_SECRET 屬性設為 'true'，缺 secret
+    // 才會擋下。⚠️ 切勿在未確認 Webhook URL 有帶 secret 前把
+    // REQUIRE_WEBHOOK_SECRET 翻成 true，否則全部 LINE 事件都會被 403 擋下。
+    // Meta 分支同樣不驗 X-Hub-Signature-256（同樣拿不到標頭），只認 object
+    // 型別；簽章驗證要等移到有標頭的後端才能做。
     const CHANNEL_SECRET = props.getProperty('LINE_CHANNEL_SECRET');
     const REQUIRE_WEBHOOK_SECRET = props.getProperty('REQUIRE_WEBHOOK_SECRET') === 'true';
     if (CHANNEL_SECRET) {
@@ -2425,6 +2565,12 @@ function doPost(e) {
 
     // 🛡️ LINE 存取權杖與環境常數已於頂層初始化完成
 
+    // 去重「延後標記」用的暫存（見迴圈內說明）：上一個事件完成後不立即標記，
+    // 而是在下一次迭代開頭才標記——因為各分支都用 continue 離開迴圈本體，
+    // 只有這樣才能覆蓋所有成功路徑；中途拋到外層 catch 的事件不會被標記。
+    let pendingMarkKey = null;
+    let pendingMarkTtlSec = LINE_DEDUP_TTL_SEC;
+
     for (let i = 0; i < events.length; i++) {
       const event = events[i];
       const replyToken = event.replyToken;
@@ -2434,17 +2580,34 @@ function doPost(e) {
       currentOperation = `LINE 事件 (${event.type})`;
       currentUserInput = '';
 
-      // 🛑【LINE 去重防重試機制】以 webhookEventId / message.id / postback.data 結合建立 Idempotency Key
-      const eventUniqueId = event.webhookEventId || event.message?.id || (event.postback ? `${userId}_${event.postback.data}_${event.timestamp}` : null);
+      // 🛑【LINE 去重防重試機制】check → 處理 → 成功才標記（TTL 600 秒）。
+      // 舊行為在處理前就 cache.put 60 秒：AI 失敗、GAS 逾時或寫入失敗時，
+      // LINE 60 秒內的重試會撞快取被略過，訊息就此遺失；處理超過 60 秒
+      // 又會讓重試重複記帳。這裡只檢查不標記，標記交給延後標記機制。
+      // 鍵：優先只用 webhookEventId；postback 不再混入 timestamp（重送時
+      // timestamp 可能被重算，鍵會對不上）；follow/unfollow 沒有
+      // webhookEventId / message.id 時退回 `follow_<userId>`，TTL 60 秒
+      // （避免取消追蹤後短時間內重新加入被誤擋）。
+      // 先標記上一個已完成事件（延後標記）
+      if (pendingMarkKey) {
+        lineMarkEventSeen_(pendingMarkKey, pendingMarkTtlSec);
+        pendingMarkKey = null;
+      }
+      const eventUniqueId = event.webhookEventId || event.message?.id ||
+        (event.postback ? userId + '_' + String(event.postback.data) : null) ||
+        ((event.type === 'follow' || event.type === 'unfollow') ? 'follow_' + userId : null);
       if (eventUniqueId) {
+        const isFollowFallback = eventUniqueId.indexOf('follow_') === 0;
+        const cacheKey = isFollowFallback
+          ? ('LINE_EVENT_SEEN_' + eventUniqueId).slice(0, 100)
+          : lineDedupKey_(eventUniqueId);
         const cache = CacheService.getScriptCache();
-        const cacheKey = `LINE_EVENT_SEEN_${eventUniqueId}`.slice(0, 100);
         if (cache.get(cacheKey)) {
           console.warn(`⚠️ [LINE 重試防護] 偵測到重複發送之事件 ${eventUniqueId}，已自動阻擋避免重複記帳！`);
           continue;
         }
-        // 暫存 60 秒（覆蓋 LINE 的自動重試窗口）
-        cache.put(cacheKey, 'processed', 60);
+        pendingMarkKey = cacheKey;
+        pendingMarkTtlSec = isFollowFallback ? 60 : LINE_DEDUP_TTL_SEC;
       }
 
       console.log(`\n========================================`);
@@ -2463,7 +2626,7 @@ function doPost(e) {
               headers: { 'Authorization': 'Bearer ' + CHANNEL_ACCESS_TOKEN },
               muteHttpExceptions: true
             });
-          } catch (rmErr) {}
+          } catch (rmErr) { console.warn('⚠️ [LINE] 綁定圖文選單失敗:', rmErr); }
         }
       }
 
@@ -2478,6 +2641,17 @@ function doPost(e) {
           console.log(`☁️ [Gist 綁定] 用戶 Gist ID: ${userGistId || '未建立'}`);
         } catch (gistErr) {
           console.error("取得使用者 Gist 失敗:", gistErr);
+          // 雲端同步拿不到時不假裝一切正常：直接告知用戶、跳過本事件
+          // （不標記去重，LINE 重試有機會拿到 Gist 後再正常處理），
+          // 而不是拿著空 userGistId 繼續跑完整流程。
+          try {
+            replyTextMessage(replyToken, isEn
+              ? '☁️ Sorry, cloud sync is temporarily unavailable. Please try again in a bit!'
+              : '☁️ 抱歉，雲端同步暫時無法使用，請稍後再試一次！', CHANNEL_ACCESS_TOKEN, userId, props);
+          } catch (gistReplyErr) {
+            console.warn('⚠️ [Gist] 雲端同步異常通知也傳送失敗:', gistReplyErr);
+          }
+          continue;
         }
       } else {
         console.warn("⚠️ [提示] GITHUB_PAT 尚未在指令碼屬性中設定，Gist 雲端同步暫時關閉。");
@@ -2495,6 +2669,11 @@ function doPost(e) {
         }
       }
 
+      // 🔒 逐事件隔離：整個事件的處理包在自己的 try/catch 裡；單一事件拋錯
+      // （例如 AI 全部模型失敗）只會記下該事件、回一則簡短錯誤訊息，然後
+      // 繼續處理同一批的下一個事件，不再像以前直接跳到外層 catch、整批作廢。
+      // 失敗的事件會清除 pendingMarkKey（不標記去重），以便 LINE 重試可再跑。
+      try {
       // 🌟 Case 0: 首次加入好友 (Follow 事件)
       if (event.type === 'follow') {
         currentOperation = '首次加入好友 (Follow)';
@@ -2793,7 +2972,7 @@ function doPost(e) {
             const cache = CacheService.getScriptCache();
             cache.put(`LAST_CARD_MEAL_${userId}`, String(updatedMeal.id || updatedMeal.timestamp), 900);
             cache.put(`LAST_CARD_MEAL_NAME_${userId}`, String(updatedMeal.baseDishName || updatedMeal.dish_name).slice(0, 30), 900);
-          } catch (cErr) {}
+          } catch (cErr) { console.warn('⚠️ [LINE] LAST_CARD_MEAL 快取寫入失敗:', cErr); }
 
           recordSystemLog('倍數調整', userId, `${baseName} -> x${m}`, `${newCal}卡 / ${newPro}g蛋`, `回傳調整卡片：【${newName}】${newCal} kcal · ${newPro}g 蛋 (${m}倍份量)`);
           replyMealConfirmCard(replyToken, updatedMeal, LIFF_ID, userGistId, CHANNEL_ACCESS_TOKEN, userId, props);
@@ -2942,7 +3121,7 @@ function doPost(e) {
             const cache = CacheService.getScriptCache();
             cache.put(`LAST_CARD_MEAL_${userId}`, String(meal.id || meal.timestamp), 900);
             if (meal.dish_name) cache.put(`LAST_CARD_MEAL_NAME_${userId}`, String(meal.baseDishName || meal.dish_name).slice(0, 30), 900);
-          } catch (cErr) {}
+          } catch (cErr) { console.warn('⚠️ [LINE] LAST_CARD_MEAL 快取寫入失敗:', cErr); }
           saveMealLog(userId, meal, userGistId, GITHUB_PAT, props);
           recordSystemLog('推薦快捷記餐', userId, dishName, `${cal}卡 / ${pro}g蛋`, '用戶透過推薦卡片一鍵記下餐點');
           const summaryFlex = generateDailySummaryFlex(userId, meal, LIFF_ID, userGistId, props);
@@ -2970,7 +3149,7 @@ function doPost(e) {
             const cache = CacheService.getScriptCache();
             cache.put(`LAST_CARD_MEAL_${userId}`, String(meal.id || meal.timestamp), 900);
             if (meal.dish_name) cache.put(`LAST_CARD_MEAL_NAME_${userId}`, String(meal.baseDishName || meal.dish_name).slice(0, 30), 900);
-          } catch (cErr) {}
+          } catch (cErr) { console.warn('⚠️ [LINE] LAST_CARD_MEAL 快取寫入失敗:', cErr); }
           saveMealLog(userId, meal, userGistId, GITHUB_PAT, props);
           const todayLogs = getTodayLogs(userId, getTodayDateString(), props, userGistId);
           let totWat = 0;
@@ -3167,22 +3346,25 @@ function doPost(e) {
             console.warn("⚠️ 雲端縮圖同步失敗:", imgErr);
           }
 
-          const analysis = analyzeMealWithGemini(base64Image, GEMINI_API_KEY, userId, props, userGistId, GITHUB_PAT);
+          // ⏱️ 期限檢查：doPost 已跑超過 15 秒就不再開新 cascade（12 秒預算
+          // 加上去會逼近 LINE 回覆 token 約 30 秒的期限），改回短訊請用戶重傳；
+          // 繼續跑只會讓「辨識成功但回覆發不出去、餐已存檔」的半完成狀態出現。
+          if (Date.now() - t0 > 15000) {
+            replyTextMessage(replyToken, isEn
+              ? '⏱️ Sorry, this is taking too long. Please send the photo again!'
+              : '⏱️ 抱歉，處理時間有點久，請再傳一次照片喔！', CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
+          }
+
+          const analysis = analyzeMealWithGemini(base64Image, GEMINI_API_KEY, userId, props, userGistId, GITHUB_PAT, LINE_AI_BUDGET_MS);
           console.log(`🤖 [照片 AI 辨識結果]`, JSON.stringify(analysis));
 
           const usedModel = analysis.model_used || 'Gemini';
 
-          // ⏰ 檢查是否處於進食窗口之外 (斷食提醒)
+          // ⏰ 檢查是否處於進食窗口之外 (斷食提醒；與平台側共用 platformAppendFastingNotice_)
           const userGoals = getUserGoals(userId, props, userGistId);
-          if (userGoals.fasting_enabled && isOutsideEatingWindow(new Date(), userGoals.fasting_start, userGoals.fasting_end)) {
-            const fastingNotice = isEn
-              ? `\n\n⏰ Notice: You're outside your eating window (${userGoals.fasting_start}~${userGoals.fasting_end}). This meal broke your fast!`
-              : `\n\n⏰ 提醒：目前為斷食時段（設定窗口 ${userGoals.fasting_start} ~ ${userGoals.fasting_end}），此餐已打破斷食喔！`;
-            if (analysis.panda_comment) {
-              analysis.panda_comment += fastingNotice;
-            } else {
-              analysis.panda_comment = fastingNotice.trim();
-            }
+          if (typeof platformAppendFastingNotice_ === 'function') {
+            platformAppendFastingNotice_(analysis, userGoals, isEn);
           }
 
           const eventTimestamp = Number(event.timestamp) || Date.now();
@@ -3218,14 +3400,21 @@ function doPost(e) {
           const fallbackNote = (analysis.failed_attempts && analysis.failed_attempts.length > 0)
             ? ` (前序 ${analysis.failed_attempts.length} 次重試)`
             : '';
-          recordSystemLog(
-            '照片辨識', 
-            userId, 
-            `傳送照片 (ID: ${messageId})`, 
-            `[${usedModel}${fallbackNote}] ${analysis.dish_name} (${analysis.calories}卡 / ${analysis.protein}g蛋 / ${analysis.water || 0}ml水)`, 
-            `[模型: ${usedModel}] 回傳確認卡片：【${analysis.dish_name}】${analysis.calories} kcal · ${analysis.protein}g 蛋 · ${analysis.carbs || 0}g 碳 · ${analysis.fat || 0}g 脂${analysis.panda_comment ? ' · 教練：「' + analysis.panda_comment + '」' : ''}`
-          );
+          // 2026-12-11 慢速修復：先回確認卡片給用戶，再寫系統日誌。
+          // recordSystemLog 會開試算表 + 讀寫十多個屬性，很慢，不能擋在回覆前面。
+          // 日誌寫入失敗也不應影響已送出的回覆，故用 try/catch 包住。
           replyMealConfirmCard(replyToken, meal, LIFF_ID, userGistId, CHANNEL_ACCESS_TOKEN, userId, props);
+          try {
+            recordSystemLog(
+              '照片辨識',
+              userId,
+              `傳送照片 (ID: ${messageId})`,
+              `[${usedModel}${fallbackNote}] ${analysis.dish_name} (${analysis.calories}卡 / ${analysis.protein}g蛋 / ${analysis.water || 0}ml水)`,
+              `[模型: ${usedModel}] 回傳確認卡片：【${analysis.dish_name}】${analysis.calories} kcal · ${analysis.protein}g 蛋 · ${analysis.carbs || 0}g 碳 · ${analysis.fat || 0}g 脂${analysis.panda_comment ? ' · 教練：「' + analysis.panda_comment + '」' : ''}`
+            );
+          } catch (logErr) {
+            console.warn('⚠️ 照片記餐後寫系統日誌失敗 (卡片已回覆，不影響用戶):', logErr);
+          }
           continue;
         }
 
@@ -4310,38 +4499,23 @@ function doPost(e) {
 
           sendLineLoadingAnimation(userId, CHANNEL_ACCESS_TOKEN, 15);
 
-          // 📅 歷史日期補記前綴解析 (支援: 補記 2026-09-07 牛肉麵 / 補記 9/7 牛肉麵 / 補記 昨天 雞胸便當 / 昨天 牛肉麵 600卡)
-          let targetMealDate = getTodayDateString();
-          let cleanFoodInput = userText;
+          // 📅 歷史日期補記前綴解析（與平台側共用 parseHistoryDatePrefix_：
+          // 補記 2026-09-07 牛肉麵 / 補記 9/7 牛肉麵 / 補記 昨天 雞胸便當）
+          const datePrefix = (typeof parseHistoryDatePrefix_ === 'function')
+            ? parseHistoryDatePrefix_(userText)
+            : { targetMealDate: getTodayDateString(), cleanFoodInput: userText };
+          let targetMealDate = datePrefix.targetMealDate;
+          let cleanFoodInput = datePrefix.cleanFoodInput;
 
-          const yesterdayStr = Utilities.formatDate(new Date(Date.now() - 86400000), "Asia/Taipei", "yyyy-MM-dd");
-          const dayBeforeYesterdayStr = Utilities.formatDate(new Date(Date.now() - 86400000 * 2), "Asia/Taipei", "yyyy-MM-dd");
-
-          if (/^(?:補記|補錄|記錄|新增)?\s*昨天\s+/i.test(userText)) {
-            targetMealDate = yesterdayStr;
-            cleanFoodInput = userText.replace(/^(?:補記|補錄|記錄|新增)?\s*昨天\s+/i, '').trim();
-          } else if (/^(?:補記|補錄|記錄|新增)?\s*前天\s+/i.test(userText)) {
-            targetMealDate = dayBeforeYesterdayStr;
-            cleanFoodInput = userText.replace(/^(?:補記|補錄|記錄|新增)?\s*前天\s+/i, '').trim();
-          } else {
-            const fullDateMatch = userText.match(/^(?:補記|補錄|記錄|新增)?\s*(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?\s+(.+)$/i);
-            const shortDateMatch = userText.match(/^(?:補記|補錄|記錄|新增)?\s*(\d{1,2})[-/.月](\d{1,2})日?\s+(.+)$/i);
-            if (fullDateMatch) {
-              const y = fullDateMatch[1];
-              const m = String(fullDateMatch[2]).padStart(2, '0');
-              const d = String(fullDateMatch[3]).padStart(2, '0');
-              targetMealDate = `${y}-${m}-${d}`;
-              cleanFoodInput = fullDateMatch[4].trim();
-            } else if (shortDateMatch) {
-              const nowY = new Date().getFullYear();
-              const m = String(shortDateMatch[1]).padStart(2, '0');
-              const d = String(shortDateMatch[2]).padStart(2, '0');
-              targetMealDate = `${nowY}-${m}-${d}`;
-              cleanFoodInput = shortDateMatch[3].trim();
-            }
+          // ⏱️ 期限檢查：同照片路徑，已跑超過 15 秒就不再開新 cascade。
+          if (Date.now() - t0 > 15000) {
+            replyTextMessage(replyToken, isEn
+              ? '⏱️ Sorry, this is taking too long. Please send your message again!'
+              : '⏱️ 抱歉，處理時間有點久，請再傳一次訊息喔！', CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
           }
 
-          const analysis = parseTextWithGemini(cleanFoodInput || userText, GEMINI_API_KEY, userId, props, userGistId, GITHUB_PAT);
+          const analysis = parseTextWithGemini(cleanFoodInput || userText, GEMINI_API_KEY, userId, props, userGistId, GITHUB_PAT, LINE_AI_BUDGET_MS);
           const usedModel = analysis.model_used || 'Gemini';
           const fallbackNote = (analysis.failed_attempts && analysis.failed_attempts.length > 0)
             ? ` (前序 ${analysis.failed_attempts.length} 次重試)`
@@ -4358,20 +4532,17 @@ function doPost(e) {
             if (event._isAudioInput) {
               finalReply = `🎙️ 聽到了：「${event._rawAudioText}」\n\n${finalReply}`;
             }
-            recordSystemLog(event._isAudioInput ? '語音對話' : '日常對話', userId, event._isAudioInput ? `🎙️ 語音: "${userText}"` : userText, `[${usedModel}${fallbackNote}] 非食物訊息`, `[模型: ${usedModel}] 回傳文字：${finalReply}`);
             replyTextMessage(replyToken, finalReply, CHANNEL_ACCESS_TOKEN, userId, props);
+            try {
+              recordSystemLog(event._isAudioInput ? '語音對話' : '日常對話', userId, event._isAudioInput ? `🎙️ 語音: "${userText}"` : userText, `[${usedModel}${fallbackNote}] 非食物訊息`, `[模型: ${usedModel}] 回傳文字：${finalReply}`);
+            } catch (logErr) {
+              console.warn('⚠️ 非食物回覆後寫系統日誌失敗 (文字已回覆，不影響用戶):', logErr);
+            }
           } else {
-            // ⏰ 檢查是否處於進食窗口之外 (斷食提醒)
+            // ⏰ 檢查是否處於進食窗口之外 (斷食提醒；與平台側共用 platformAppendFastingNotice_)
             const userGoals = getUserGoals(userId, props, userGistId);
-            if (userGoals.fasting_enabled && isOutsideEatingWindow(new Date(), userGoals.fasting_start, userGoals.fasting_end)) {
-              const fastingNotice = isEn
-                ? `\n\n⏰ Notice: You're outside your eating window (${userGoals.fasting_start}~${userGoals.fasting_end}). This meal broke your fast!`
-                : `\n\n⏰ 提醒：目前為斷食時段（設定窗口 ${userGoals.fasting_start} ~ ${userGoals.fasting_end}），此餐已打破斷食喔！`;
-              if (analysis.panda_comment) {
-                analysis.panda_comment += fastingNotice;
-              } else {
-                analysis.panda_comment = fastingNotice.trim();
-              }
+            if (typeof platformAppendFastingNotice_ === 'function') {
+              platformAppendFastingNotice_(analysis, userGoals, isEn);
             }
 
             const eventTimestamp = Number(event.timestamp) || Date.now();
@@ -4409,7 +4580,7 @@ function doPost(e) {
               const cache = CacheService.getScriptCache();
               cache.put(`LAST_CARD_MEAL_${userId}`, String(meal.id || meal.timestamp), 900);
               if (meal.dish_name) cache.put(`LAST_CARD_MEAL_NAME_${userId}`, String(meal.baseDishName || meal.dish_name).slice(0, 30), 900);
-            } catch (cErr) {}
+            } catch (cErr) { console.warn('⚠️ [LINE] LAST_CARD_MEAL 快取寫入失敗:', cErr); }
             saveMealLog(userId, meal, userGistId, GITHUB_PAT, props);
             const isHistorical = targetMealDate !== getTodayDateString();
             const logType = event._isAudioInput ? '語音記餐' : (isHistorical ? '補記歷史' : '文字辨識');
@@ -4432,11 +4603,66 @@ function doPost(e) {
           }
         }
       }
+      } catch (lineEventErr) {
+        console.error('🚨 [LINE 單一事件處理失敗] 用戶 ' + userId + ' / ' + event.type + ':', lineEventErr);
+        // 失敗不標記去重：清除延後標記，讓 LINE 重試可以再跑一次。
+        pendingMarkKey = null;
+        // 只嘗試一次簡短錯誤訊息（replyToken 可能已過期或用過，
+        // replyTextMessage 內部已吞掉失敗並寫 log，這裡不再重試或補 push，
+        // 避免用戶收到兩則道歉訊息）。
+        if (replyToken && CHANNEL_ACCESS_TOKEN) {
+          try {
+            replyTextMessage(replyToken, isEn
+              ? '⚠️ Sorry, something went wrong while processing that. Please try again!'
+              : '⚠️ 抱歉，處理這則訊息時發生問題，請再試一次！', CHANNEL_ACCESS_TOKEN, userId, props);
+          } catch (lineEventReplyErr) {
+            console.warn('⚠️ [LINE 單一事件] 錯誤回覆傳送失敗:', lineEventReplyErr);
+          }
+        }
+        // 不拋到外層 catch：繼續下一事件；死信記錄由外層 catch 之外的
+        // recordSystemLog 在此直接留一筆（避免整批被當成成功卻無痕跡）。
+        try {
+          recordSystemLog('單一事件失敗', userId, (event.type || '') + ' / ' + currentOperation,
+            String(lineEventErr && lineEventErr.message || lineEventErr), '已回覆簡短錯誤訊息，繼續處理下一事件（未標記去重）', '系統');
+        } catch (deadLetterErr) {
+          console.warn('⚠️ [LINE 單一事件] 死信記錄寫入失敗:', deadLetterErr);
+        }
+      }
+    }
+
+    // 迴圈結束：標記最後一個已完成事件（失敗的事件已在 catch 清除，不會誤標）
+    if (pendingMarkKey) {
+      lineMarkEventSeen_(pendingMarkKey, pendingMarkTtlSec);
+      pendingMarkKey = null;
     }
   } catch (err) {
     console.error("處理請求時發生錯誤:", err);
-    recordSystemLog('系統異常', currentUserId || 'system', err.message || err.toString(), '', '異常報警');
-    
+
+    // 外層 catch 是最後防線：先回覆用戶，再寫日誌 / 通報（舊順序是先寫日誌、
+    // 再跑含 LINE API + Email + Web3Forms 的通報，最後才回覆，token 常已過期）。
+    if (currentReplyToken && currentToken) {
+      try {
+        replyTextMessage(currentReplyToken, `⚠️ 熊貓教練提示 / Panda Coach Notice:\n\n${err.message || err.toString()}`, currentToken);
+      } catch (replyErr) {
+        console.warn('⚠️ [外層 catch] 錯誤回覆傳送失敗 (token 可能已過期或用過):', replyErr);
+      }
+    }
+
+    try {
+      recordSystemLog('系統異常', currentUserId || 'system', err.message || err.toString(), '', '異常報警');
+    } catch (logErr) {
+      console.warn('⚠️ [外層 catch] 系統異常日誌寫入失敗:', logErr);
+    }
+    // 死信記錄：下方仍回 {status:'ok'}（避免 LINE 重試風暴），但這筆
+    // '死信待處理' 日誌就是人工復原的依據——失敗不再被包裝成無痕跡的成功。
+    try {
+      recordSystemLog('死信待處理', currentUserId || 'system',
+        currentOperation + ' / ' + String(currentUserInput || '').slice(0, 200),
+        err.message || err.toString(), 'doPost 外層 catch：事件未完成，需人工檢查是否需補記或聯絡用戶', '系統');
+    } catch (deadLetterErr) {
+      console.warn('⚠️ [外層 catch] 死信記錄寫入失敗:', deadLetterErr);
+    }
+
     sendErrorAlertToWeb3Forms({
       error: err,
       userId: currentUserId,
@@ -4444,12 +4670,6 @@ function doPost(e) {
       userInput: currentUserInput,
       source: 'LINE Bot / GAS doPost'
     });
-
-    if (currentReplyToken && currentToken) {
-      try {
-        replyTextMessage(currentReplyToken, `⚠️ 熊貓教練提示 / Panda Coach Notice:\n\n${err.message || err.toString()}`, currentToken);
-      } catch (replyErr) { }
-    }
 
     // 若為 Web API 請求 (如 analyzeText, analyzeMeal 等)，回傳標準 JSON 錯誤狀態
     if (incomingAction) {
@@ -4537,12 +4757,14 @@ function sendBugReportNotification(params) {
   }
 
   // 2. 備援：嘗試 Web3Forms (若日後升級 Pro 或支援時亦可接收)
-  try {
+  // key 未設定時不發送（getWeb3FormsAccessKey_ 內已 warn）。
+  const web3Key = getWeb3FormsAccessKey_(props);
+  if (web3Key) try {
     const web3Res = UrlFetchApp.fetch('https://api.web3forms.com/submit', {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify({
-        access_key: '72d7f10c-b6c8-42f2-9c40-fc5fac45cad0',
+        access_key: web3Key,
         subject: subject,
         message: textBody,
         from_name: `Daily Diet (${displayUserName})`,
@@ -4766,13 +4988,14 @@ function sendErrorAlertToWeb3Forms(info) {
       console.warn("⚠️ [Mail] 處理異常郵件發送例外:", mailErr);
     }
 
-    // 2. Web3Forms 備援
-    try {
+    // 2. Web3Forms 備援（key 未設定時不發送，getWeb3FormsAccessKey_ 內已 warn）
+    const web3Key = getWeb3FormsAccessKey_(props);
+    if (web3Key) try {
       UrlFetchApp.fetch('https://api.web3forms.com/submit', {
         method: 'post',
         contentType: 'application/json',
         payload: JSON.stringify({
-          access_key: '72d7f10c-b6c8-42f2-9c40-fc5fac45cad0',
+          access_key: web3Key,
           subject: subject,
           from_name: '🐼 Daily-Diet 異常監控小幫手 (auto-message@winnie-lin.space)',
           time: timeStr,
@@ -4864,13 +5087,14 @@ function sendMaintainerLoginNotification(info) {
       console.warn("⚠️ [Mail] 發送登入安全通知郵件發生例外:", mailErr);
     }
 
-    // 2. Web3Forms 備援
-    try {
+    // 2. Web3Forms 備援（key 未設定時不發送，getWeb3FormsAccessKey_ 內已 warn）
+    const web3Key = getWeb3FormsAccessKey_(props);
+    if (web3Key) try {
       UrlFetchApp.fetch('https://api.web3forms.com/submit', {
         method: 'post',
         contentType: 'application/json',
         payload: JSON.stringify({
-          access_key: '72d7f10c-b6c8-42f2-9c40-fc5fac45cad0',
+          access_key: web3Key,
           subject: subject,
           from_name: '🛡️ Daily-Diet 安全守門員 (auto-message@winnie-lin.space)',
           time: timeStr,
