@@ -828,27 +828,9 @@ var presId = pres.getId();
 var pageId = slide.getObjectId();
 pres = null;
 
-// Slides API thumbnail 匯出 PNG（LARGE = 1600px 寬）
-var thumbRes = UrlFetchApp.fetch(
-'https://slides.googleapis.com/v1/presentations/' + encodeURIComponent(presId) +
-'/pages/' + encodeURIComponent(pageId) +
-'/thumbnail?thumbnailProperties.thumbnailSize=LARGE&thumbnailProperties.mimeType=PNG',
-{ headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true }
-);
-if (thumbRes.getResponseCode() !== 200) {
-console.warn('⚠️ [圖片卡片] thumbnail 匯出失敗 HTTP ' + thumbRes.getResponseCode());
+var blob = platformFetchCardPng_(presId, pageId);
 platformTrashTempPres_(presId);
-return null;
-}
-var contentUrl = (JSON.parse(thumbRes.getContentText() || '{}') || {}).contentUrl;
-if (!contentUrl) { platformTrashTempPres_(presId); return null; }
-var imgRes = UrlFetchApp.fetch(contentUrl, { muteHttpExceptions: true });
-platformTrashTempPres_(presId);
-if (imgRes.getResponseCode() !== 200) {
-console.warn('⚠️ [圖片卡片] PNG 下載失敗 HTTP ' + imgRes.getResponseCode());
-return null;
-}
-var blob = imgRes.getBlob();
+if (!blob) return null;
 blob.setContentType('image/png');
 blob.setName('daily-diet-card.png');
 return blob;
@@ -857,6 +839,65 @@ console.warn('⚠️ [圖片卡片] 生成失敗，退回文字：', err);
 try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
 return null;
 }
+}
+
+/**
+* 匯出簡報第一頁 PNG，三段 fallback：
+* 1) Slides API thumbnail（LARGE=1600px；需 GCP 專案啟用 Slides API，
+*    未啟用會回 403 SERVICE_DISABLED — 2026-12-11 dry-run 實測）
+* 2) docs.google.com export/png（不需啟用 API，OAuth token 即可）
+* 3) DriveApp thumbnail blob（尺寸較小，最後手段）
+* 失敗 log 附截斷 response body（不含 token）方便診斷。
+*/
+function platformFetchCardPng_(presId, pageId) {
+var auth = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+function logFail_(stage, res) {
+var body = '';
+try { body = String(res.getContentText() || '').slice(0, 300); } catch (e) {}
+console.warn('⚠️ [圖片卡片] ' + stage + ' 失敗 HTTP ' + res.getResponseCode() + ' body=' + body);
+}
+// 1) Slides API thumbnail
+try {
+var thumbRes = UrlFetchApp.fetch(
+'https://slides.googleapis.com/v1/presentations/' + encodeURIComponent(presId) +
+'/pages/' + encodeURIComponent(pageId) +
+'/thumbnail?thumbnailProperties.thumbnailSize=LARGE&thumbnailProperties.mimeType=PNG',
+{ headers: auth, muteHttpExceptions: true }
+);
+if (thumbRes.getResponseCode() === 200) {
+var contentUrl = (JSON.parse(thumbRes.getContentText() || '{}') || {}).contentUrl;
+if (contentUrl) {
+var imgRes = UrlFetchApp.fetch(contentUrl, { muteHttpExceptions: true });
+if (imgRes.getResponseCode() === 200) return imgRes.getBlob();
+logFail_('PNG 下載', imgRes);
+}
+} else {
+logFail_('thumbnail 匯出', thumbRes);
+}
+} catch (e) { console.warn('⚠️ [圖片卡片] thumbnail 例外:', e); }
+// 2) docs export/png
+try {
+var exportRes = UrlFetchApp.fetch(
+'https://docs.google.com/presentation/d/' + encodeURIComponent(presId) +
+'/export/png?id=' + encodeURIComponent(presId) +
+'&pageid=' + encodeURIComponent(pageId),
+{ headers: auth, muteHttpExceptions: true, followRedirects: true }
+);
+if (exportRes.getResponseCode() === 200) {
+var exportBlob = exportRes.getBlob();
+if (exportBlob && exportBlob.getBytes().length > 1000) return exportBlob;
+console.warn('⚠️ [圖片卡片] export/png 回傳過小 bytes=' + (exportBlob ? exportBlob.getBytes().length : 0));
+} else {
+logFail_('export/png', exportRes);
+}
+} catch (e) { console.warn('⚠️ [圖片卡片] export/png 例外:', e); }
+// 3) DriveApp thumbnail
+try {
+var thumbBlob = DriveApp.getFileById(presId).getThumbnail();
+if (thumbBlob && thumbBlob.getBytes().length > 1000) return thumbBlob;
+console.warn('⚠️ [圖片卡片] Drive thumbnail 不可用');
+} catch (e) { console.warn('⚠️ [圖片卡片] Drive thumbnail 例外:', e); }
+return null;
 }
 
 function platformTrashTempPres_(presId) {
