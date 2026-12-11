@@ -755,72 +755,101 @@ style.setFontFamily(PLATFORM_CARD_FONT);
 style.setFontSize(size);
 style.setBold(!!bold);
 style.setForegroundColor(color || '#18181B');
-range.getParagraphStyle().setParagraphAlignment(align || SlidesApp.ParagraphAlignment.START);
+var para = range.getParagraphStyle();
+para.setParagraphAlignment(align || SlidesApp.ParagraphAlignment.START);
+try { para.setLineSpacing(135); } catch (e) {}
 box.setContentAlignment(SlidesApp.ContentAlignment.TOP);
 return box;
 }
 
-/** 進度條：標籤 + 數值在上，軌道 + 填充在下。回傳下一個 y。 */
-function cardBar_(slide, x, y, w, label, valueText, pct, color) {
-cardText_(slide, label, x, y, w * 0.45, 20, 13, true, '#3F3F46');
-cardText_(slide, valueText, x + w * 0.4, y, w * 0.6, 20, 13, false, '#52525B', SlidesApp.ParagraphAlignment.END);
-cardRect_(slide, x, y + 21, w, 11, '#E4E4E7');
-var fillW = Math.max(11, Math.round(w * platformCardPct_(pct, 1)));
-cardRect_(slide, x, y + 21, fillW, 11, color);
-return y + 40;
+/** 進度條：標籤 + 數值在上（大字），軌道 + 填充在下。回傳下一個 y（設計座標）。 */
+function cardBar_(slide, x, y, w, label, valueText, pct, color, u) {
+u = u || 1;
+cardText_(slide, label, x, y, w * 0.42, 36 * u, Math.round(25 * u), true, '#3F3F46');
+cardText_(slide, valueText, x + w * 0.38, y, w * 0.62, 36 * u, Math.round(25 * u), false, '#52525B', SlidesApp.ParagraphAlignment.END);
+cardRect_(slide, x, y + 36 * u, w, 17 * u, '#E4E4E7');
+var fillW = Math.max(20 * u, Math.round(w * platformCardPct_(pct, 1)));
+cardRect_(slide, x, y + 36 * u, fillW, 17 * u, color);
+return y + 68 * u;
 }
 
 /**
 * 把卡片規格畫成一張 Slides 再匯出 PNG blob；失敗回 null（呼叫端退回文字）。
 * spec: {title, subtitle, hero, heroSub, bars:[{label,valueText,pct,color}],
 *        lines:[string], footer}
+* 版面（2026-12-11 Winnie 實測回饋：樣式陽春、文字太小又太密）：
+* 直式高卡（720x980 設計座標），大字、寬行距、列數少而疏，像 LINE Flex
+* 一眼可讀；手機寬度不用放大。設頁面尺寸失敗時自動壓縮比例退回橫式。
 * 暫存簡報匯出後立即丟垃圾桶，不留 Drive 垃圾。
 */
 function platformRenderCardPng_(spec) {
 var pres = null;
 try {
 pres = SlidesApp.create('DailyDiet-card-temp');
+try { pres.setPageWidth(720); pres.setPageHeight(980); } catch (e) {}
 var slide = pres.getSlides()[0];
 var W = pres.getPageWidth();
 var H = pres.getPageHeight();
+var designH = Math.round(720 * H / W);
 var sx = W / 720;
-var sy = H / 405;
+var sy = H / designH;
+var u = Math.max(0.42, Math.min(1, designH / 980)); // 直式=1，橫式自動縮
 function X(v) { return v * sx; }
 function Y(v) { return v * sy; }
+function F(v) { return Math.max(13, Math.round(v * u * sx)); }
 
-slide.getBackground().setSolidFill('#FFF8EC');
-cardRect_(slide, X(14), Y(14), X(692), Y(377), '#FFFFFF', '#FDE68A');
+slide.getBackground().setSolidFill('#FFF3D6');
+cardRect_(slide, X(16), Y(16), X(688), Y(designH - 32), '#FFFFFF', '#FCD34D');
 // Header 黃色品牌帶
-cardRect_(slide, X(14), Y(14), X(692), Y(58), '#FDE047');
-cardText_(slide, spec.title || 'Daily Diet', X(36), Y(26), X(440), Y(36), 24, true, '#18181B');
-cardText_(slide, spec.subtitle || '🐼 熊貓教練', X(470), Y(34), X(214), Y(24), 14, true, '#713F12', SlidesApp.ParagraphAlignment.END);
+var headerH = 92 * u;
+cardRect_(slide, X(16), Y(16), X(688), Y(headerH), '#FDE047');
+cardText_(slide, spec.title || 'Daily Diet', X(44), Y(16 + 26 * u), X(430), Y(56 * u), F(42), true, '#18181B');
+cardText_(slide, spec.subtitle || '🐼 熊貓教練', X(462), Y(16 + 38 * u), X(214), Y(36 * u), F(23), true, '#713F12', SlidesApp.ParagraphAlignment.END);
 
-// Hero（左欄大字）
+var y = 16 + headerH + 26 * u;
+// Hero 大字
 if (spec.hero) {
-cardText_(slide, spec.hero, X(36), Y(92), X(320), Y(56), 36, true, '#18181B');
+cardText_(slide, spec.hero, X(44), Y(y), X(632), Y(84 * u), F(66), true, '#18181B');
+y += 82 * u;
 }
 if (spec.heroSub) {
-cardText_(slide, spec.heroSub, X(36), Y(150), X(320), Y(52), 15, false, '#52525B');
+cardText_(slide, spec.heroSub, X(44), Y(y), X(632), Y(76 * u), F(27), false, '#52525B');
+y += (String(spec.heroSub).length > 26 ? 80 : 46) * u;
 }
 
-// 進度條（右欄）
-var bars = spec.bars || [];
-var by = 92;
-for (var i = 0; i < Math.min(bars.length, 4); i++) {
-by = cardBar_(slide, X(382), Y(by), X(302), bars[i].label, bars[i].valueText, bars[i].pct, bars[i].color) / sy;
+// 進度條（全寬，標籤左、數值右對齊）
+var bars = (spec.bars || []).slice(0, 4);
+if (bars.length > 0) {
+y += 10 * u;
+for (var i = 0; i < bars.length; i++) {
+y = cardBar_(slide, X(44), Y(y), X(632), bars[i].label, bars[i].valueText, bars[i].pct, bars[i].color, u) / sy;
+}
+y += 6 * u;
 }
 
-// 內文行（餐點列表 / 建議選項 / 說明）
-var lines = (spec.lines || []).slice(0, 6);
+// 內文行：逐列疏排，列數依剩餘高度自動截斷（寧少勿擠）
+var footerH = spec.footer ? 84 * u : 24 * u;
+var lines = spec.lines || [];
 if (lines.length > 0) {
-var lineY = bars.length > 0 ? 252 : 208;
-cardText_(slide, lines.join('\n'), X(36), Y(lineY), X(648), Y(348 - lineY), 15, false, '#27272A');
+cardRect_(slide, X(44), Y(y), X(632), Y(3), '#FDE68A');
+y += 26 * u;
+var avail = designH - 16 - footerH - y - 10 * u;
+var rowH = 54 * u;
+var maxRows = Math.max(1, Math.floor(avail / rowH));
+var shown = lines.slice(0, maxRows);
+if (lines.length > maxRows && maxRows > 1) {
+shown = lines.slice(0, maxRows - 1);
+shown.push('· …');
+}
+for (var j = 0; j < shown.length; j++) {
+cardText_(slide, shown[j], X(44), Y(y + j * rowH), X(632), Y(rowH), F(bars.length > 0 ? 28 : 30), false, '#27272A');
+}
 }
 
-// Footer
+// Footer 醒目highlight
 if (spec.footer) {
-cardRect_(slide, X(14), Y(350), X(692), Y(41), '#FEF9C3');
-cardText_(slide, spec.footer, X(36), Y(359), X(648), Y(26), 16, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
+cardRect_(slide, X(16), Y(designH - 16 - footerH), X(688), Y(footerH), '#FEF08A');
+cardText_(slide, spec.footer, X(44), Y(designH - 16 - footerH + 20 * u), X(632), Y(44 * u), F(31), true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
 }
 
 pres.saveAndClose();
@@ -839,6 +868,24 @@ console.warn('⚠️ [圖片卡片] 生成失敗，退回文字：', err);
 try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
 return null;
 }
+}
+
+/**
+* WhatsApp 卡片 body 簡短版：卡片已載詳細內容，body 只留一行摘要 + 點按鈕提示，
+* 不再整段重複餐點列表。含連結 / 綁定碼 / ID 的訊息保留全文（需要複製或點開）。
+*/
+function platformShortCardBody_(spec, fallbackText) {
+var full = String(fallbackText || '');
+if (/https?:\/\//.test(full)) return full;
+if (spec && /^[A-Za-z0-9]{8}$/.test(String(spec.hero || ''))) return full;
+if (spec && /我的 ID|My ID/.test(String(spec.title || ''))) return full;
+var parts = [];
+if (spec && spec.title) parts.push(spec.title);
+var mid = [spec && spec.hero, spec && spec.heroSub].filter(Boolean).join(' · ');
+if (mid) parts.push(platformCardTruncate_(mid, 72));
+if (spec && spec.footer && !/點下面按鈕|Tap below/.test(spec.footer)) parts.push(spec.footer);
+parts.push('👇 點按鈕繼續');
+return parts.join('\n');
 }
 
 /**
@@ -913,13 +960,13 @@ var totals = platformSumTotals_(todayLogs);
 var targets = platformCardTargets_(goals);
 var dateStr = getTodayDateString();
 var remain = targets.cal - totals.cal;
-var lines = (todayLogs || []).slice(0, 5).map(function (l) {
-return '· ' + (l.time || '') + ' ' + platformCardTruncate_(l.dish_name || '', 22) +
+var lines = (todayLogs || []).slice(0, 4).map(function (l) {
+return (l.time || '') + '  ' + platformCardTruncate_(l.dish_name || '', 13) +
 ' — ' + (Number(l.calories) || 0) + (isEn ? ' kcal' : ' 大卡') +
 ' · ' + (isEn ? 'protein ' : '蛋白質 ') + (Number(l.protein) || 0) + 'g';
 });
-if ((todayLogs || []).length > 5) {
-lines.push(isEn ? '· …and ' + (todayLogs.length - 5) + ' more' : '· …還有 ' + (todayLogs.length - 5) + ' 餐');
+if ((todayLogs || []).length > 4) {
+lines.push(isEn ? '…and ' + (todayLogs.length - 4) + ' more meals' : '…還有 ' + (todayLogs.length - 4) + ' 餐');
 }
 if (lines.length === 0) {
 lines = [isEn ? 'No meals logged yet — send a food photo to start! 🐼'
@@ -947,7 +994,7 @@ footer: remain >= 0
 function platformMealCardSpec_(meal, todayLogs, goals, isEn) {
 var totals = platformSumTotals_(todayLogs);
 var targets = platformCardTargets_(goals);
-var comment = platformCardTruncate_(meal.panda_comment || meal.comment || '', 64);
+var comment = platformCardTruncate_(meal.panda_comment || meal.comment || '', 40);
 var lines = [];
 if (comment) lines.push('🐼 ' + comment);
 lines.push((isEn ? 'Today so far: ' : '今日累計：') + totals.cal + ' / ' + targets.cal +
@@ -976,9 +1023,9 @@ return {
 title: title,
 subtitle: isEn ? '🐼 Panda Coach' : '🐼 熊貓教練',
 hero: platformCardTruncate_(hero || '', 18),
-heroSub: platformCardTruncate_(heroSub || '', 60),
+heroSub: platformCardTruncate_(heroSub || '', 52),
 bars: [],
-lines: (lines || []).map(function (l) { return platformCardTruncate_(l, 52); }).slice(0, 6),
+lines: (lines || []).map(function (l) { return platformCardTruncate_(l, 38); }).slice(0, 5),
 footer: footer || (isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續')
 };
 }
@@ -1113,7 +1160,7 @@ if ((ctx.platform === 'whatsapp' || ctx.platform === 'messenger') && platformIma
 var blob = platformRenderCardPng_(spec);
 if (blob) {
 var res = ctx.platform === 'whatsapp'
-? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, fallbackText, platformWhatsAppActions_(), props, ctx.tokens)
+? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, platformShortCardBody_(spec, fallbackText), platformWhatsAppActions_(), props, ctx.tokens)
 : sendMessengerCard_(ctx.userId.replace(/^FB:/, ''), blob, props, ctx.tokens);
 if (res && res.success) return res;
 console.warn('⚠️ [圖片卡片] ' + ctx.platform + ' 卡片傳送失敗，退回文字');
