@@ -131,6 +131,18 @@ for (const n of [0, 1, 4, 5, 8]) {
   }
 }
 renderAndCheck('今日卡英文 5 餐', ctx.platformDailyCardSpec_(winnieMeals, goals, true));
+// 16 餐：只列前 4 + 還有 12 餐，總計含全部 16 餐
+{
+  const logs16 = Array.from({ length: 16 }, (_, i) => winnieMeals[i % winnieMeals.length]);
+  const spec16 = ctx.platformDailyCardSpec_(logs16, goals, false);
+  const total16 = logs16.reduce((t, l) => t + l.calories, 0);
+  const boxes16 = renderAndCheck('今日卡 16 餐', spec16);
+  const ok = spec16.hero.startsWith(`${total16} /`) &&
+    spec16.lines.length === 5 && spec16.lines[4].includes('還有 12 餐') &&
+    boxes16.some(b => b.text.includes('還有 12 餐'));
+  console.log(ok ? `  ✅ 16 餐總計 ${total16} 正確、顯示前 4 餐 + 還有 12 餐` : '  ❌ 16 餐總計/截斷異常');
+  ok ? passed++ : failed++;
+}
 
 // 餐點確認：短/長菜名、長評語
 renderAndCheck('餐點確認（一般）', ctx.platformMealCardSpec_(

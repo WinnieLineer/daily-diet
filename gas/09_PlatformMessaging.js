@@ -1030,7 +1030,7 @@ return (l.time || '') + '  ' + platformCardTruncate_(l.dish_name || '', 13) +
 ' · ' + (isEn ? 'protein ' : '蛋白質 ') + (Number(l.protein) || 0) + 'g';
 });
 if ((todayLogs || []).length > 4) {
-lines.push(isEn ? '…and ' + (todayLogs.length - 4) + ' more meals' : '…還有 ' + (todayLogs.length - 4) + ' 餐');
+lines.push(isEn ? '…and ' + (todayLogs.length - 4) + ' more — send 管理 for all' : '…還有 ' + (todayLogs.length - 4) + ' 餐，傳「管理」看全部');
 }
 if (lines.length === 0) {
 lines = [isEn ? 'No meals logged yet — send a food photo to start! 🐼'
@@ -1112,6 +1112,11 @@ var samples = [
 ['today-0', platformDailyCardSpec_([], goals, false)],
 ['today-1', platformDailyCardSpec_(meals.slice(0, 1), goals, false)],
 ['today-5', platformDailyCardSpec_(meals, goals, false)],
+['today-16', platformDailyCardSpec_(Array.from({ length: 16 }, function (_, i) {
+var m = meals[i % meals.length];
+return { time: '0' + (7 + Math.floor(i / 2)) + ':' + (i % 2 ? '30' : '00'),
+dish_name: m.dish_name, calories: m.calories, protein: m.protein, carbs: m.carbs, fat: m.fat, water: m.water };
+}), goals, false)],
 ['suggest-long-hero', platformGenericCardSpec_('🍽️ 下一餐吃什麼？', '無糖高纖豆漿 + 雙茶葉蛋',
 '🐼 蛋白質還差很多，這樣吃補得快又不爆卡，晚上也不會餓到睡不著喔',
 ['1. 無糖高纖豆漿 + 雙茶葉蛋（320 大卡 / 28g 蛋白質）',
@@ -2893,13 +2898,16 @@ return notice_(isEn ? '🔍 Meal detail' : '🔍 餐點詳細', target.dish_name
 if (text === '管理' || text === '管理紀錄' || text === '清單' || text === '紀錄' || lower === 'manage') {
 var mLogs = cachedTodayLogs_(todayStr_);
 if (ctx.platform === 'whatsapp' && mLogs.length) {
-var mRows = mLogs.slice(0, 9).map(function (l) {
-return { id: '詳細 ' + String(l.dish_name || '').slice(0, 30), title: String(l.dish_name || '').slice(0, 24),
+// WhatsApp list 上限 10 列：顯示最新 9 餐（編號保留原始序號，詳細 <編號> 可查任一餐）+ 刪除最後一筆
+var mStart = Math.max(0, mLogs.length - 9);
+var mRows = mLogs.slice(mStart).map(function (l, k) {
+return { id: '詳細 ' + (mStart + k + 1), title: (mStart + k + 1) + '. ' + String(l.dish_name || '').slice(0, 20),
 description: (l.time || '') + ' · ' + (Number(l.calories) || 0) + ' kcal' };
 });
 mRows.push({ id: '刪除最後一筆', title: isEn ? 'Delete last' : '刪除最後一筆', description: isEn ? 'Undo last record' : '撤銷上一筆' });
 var mRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
-isEn ? "📋 Today's meals — tap for detail:" : '📋 今日餐點 — 點選看詳細：',
+(isEn ? "📋 Today's meals (" + mLogs.length + ") — tap for detail:" : '📋 今日餐點（共 ' + mLogs.length + ' 餐）— 點選看詳細：') +
+(mLogs.length > 9 ? (isEn ? '\nShowing latest 9; send 詳細 <number> for earlier meals.' : '\n顯示最新 9 餐；較早的傳「詳細 <編號>」查看。') : ''),
 isEn ? 'Meals' : '餐點清單', mRows, props, ctx.tokens);
 if (mRes && mRes.success) { trackSend_(mRes); return cmdDone_(); }
 }
