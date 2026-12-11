@@ -5190,6 +5190,55 @@ function generateCommandMenuFlex(userId, liffId, userGistId, props) {
                 ]
               }
             ]
+          ),
+          buildMenuSection(
+            "🔗",
+            isEn ? "Account Binding (Cross-Platform)" : "帳號綁定（跨平台同步）",
+            [
+              {
+                type: "text",
+                text: isEn
+                  ? "Direction: generate the code on the account WITH your records (main), redeem 「綁定 <code>」 on the other platform — that platform then uses the main account's records. Generating a code here links other platforms to this LINE account."
+                  : "方向：在有紀錄的主帳號產生綁定碼，在另一個平台傳「綁定 <碼>」兌換，之後該平台用主帳號的紀錄。在這裡產生碼，是把其他平台綁到這個 LINE 帳號。",
+                size: "xxs",
+                color: "#52525B",
+                wrap: true
+              },
+              {
+                type: "box",
+                layout: "horizontal",
+                spacing: "sm",
+                contents: [
+                  buildMenuBtn(
+                    isEn ? "🔗 Get Binding Code" : "🔗 產生綁定碼",
+                    { type: "message", label: isEn ? "Binding Code" : "綁定碼", text: "綁定碼" },
+                    "#DCFCE7"
+                  ),
+                  buildMenuBtn(
+                    isEn ? "❓ Binding Steps" : "❓ 綁定說明",
+                    { type: "message", label: isEn ? "Binding Steps" : "綁定說明", text: "綁定" },
+                    "#FEF9C3"
+                  )
+                ]
+              },
+              {
+                type: "box",
+                layout: "horizontal",
+                spacing: "sm",
+                contents: [
+                  buildMenuBtn(
+                    isEn ? "📋 Link Status" : "📋 綁定狀態",
+                    { type: "message", label: isEn ? "Link Status" : "綁定狀態", text: "綁定狀態" },
+                    "#EFF6FF"
+                  ),
+                  buildMenuBtn(
+                    isEn ? "✂️ Unlink" : "✂️ 解除綁定",
+                    { type: "message", label: isEn ? "Unlink" : "解除綁定", text: "解除綁定" },
+                    "#FEE2E2"
+                  )
+                ]
+              }
+            ]
           )
         ]
       },
@@ -5467,6 +5516,35 @@ function generateWelcomeFlex(userId, liffId, userGistId, lang) {
                   displayText: isEn ? "Guide" : "說明"
                 }
               }),
+              // 🔗 跨平台帳號綁定（2026-12-11 Winnie：歡迎詞也要有）
+              {
+                type: "box",
+                layout: "vertical",
+                backgroundColor: "#F0FDF4",
+                borderColor: "#000000",
+                borderWidth: "2px",
+                cornerRadius: "12px",
+                paddingAll: "10px",
+                spacing: "sm",
+                contents: [
+                  {
+                    type: "text",
+                    text: isEn
+                      ? "🔗 Also use WhatsApp / Messenger / Telegram / Web? Link them to share one set of records: generate a binding code on the account with your records, then send 「綁定 <code>」 on the other platform."
+                      : "🔗 也用 WhatsApp / Messenger / Telegram / Web？綁定後共用同一份紀錄：在有紀錄的帳號產生綁定碼，到另一個平台傳「綁定 <碼>」即可。",
+                    size: "xxs",
+                    color: "#166534",
+                    weight: "bold",
+                    wrap: true
+                  },
+                  createNeoFlexButton({
+                    label: isEn ? "🔗 Get Binding Code" : "🔗 產生綁定碼",
+                    variant: "white",
+                    size: "sm",
+                    action: { type: "message", label: isEn ? "Binding Code" : "綁定碼", text: "綁定碼" }
+                  })
+                ]
+              },
               // 🌐 老朋友入口 (小巧精緻)
               {
                 type: "box",

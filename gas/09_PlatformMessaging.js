@@ -2164,9 +2164,11 @@ var platformName = platform === 'whatsapp' ? 'WhatsApp'
 : platform === 'telegram' ? 'Telegram' : 'Messenger';
 return '🐼 歡迎來到 Daily Diet 熊貓教練！\n' +
 '傳餐點照片或輸入食物名稱，我會幫你計算熱量、蛋白質並記錄。點「功能選單」看全部功能。\n' +
+'🔗 已在 LINE / Web 有紀錄？在那邊傳「綁定碼」拿碼，回來這裡傳「綁定 <碼>」，就能共用同一份紀錄。\n' +
 '請先選擇語言：點「中文」使用繁體中文。\n\n' +
 '🐼 Welcome to Daily Diet Panda Coach on ' + platformName + '!\n' +
 'Send a meal photo or type a food name, and I will calculate calories and protein and log it for you. Tap "Menu" to see all features.\n' +
+'🔗 Already have records on LINE / Web? Get a code there (綁定碼), then send 綁定 <code> here to share one set of records.\n' +
 'Please choose your language: tap "English" for English.';
 }
 
