@@ -1200,25 +1200,6 @@ console.warn('⚠️ [圖片卡片] 說明圖片失敗（不影響說明文字�
 }
 }
 
-/**
-* TEMP（2026-12-11 圖片卡片 dry-run）：在 GAS 編輯器手動執行一次，
-* 完成 Slides/Drive 新 scope 授權，並把範例今日卡片存到 Drive 供檢查。
-* 檢查完刪除此函式後再部署。不要傳訊息給任何用戶。
-*/
-function tempImageCardDryRun() {
-var logs = [
-{ time: '08:10', dish_name: '水煮蛋 + 無糖豆漿', calories: 220, protein: 24, carbs: 12, fat: 9, water: 300 },
-{ time: '12:30', dish_name: '雞腿便當', calories: 650, protein: 38, carbs: 72, fat: 20, water: 500 },
-{ time: '15:40', dish_name: '希臘優格', calories: 120, protein: 15, carbs: 8, fat: 3, water: 200 }
-];
-var blob = platformRenderCardPng_(platformDailyCardSpec_(logs, { calories: 2000, protein: 120, water: 2500 }, false));
-if (!blob) { console.log('DRYRUN FAILED: no blob'); return; }
-blob.setName('daily-diet-card-dryrun.png');
-var file = DriveApp.createFile(blob);
-console.log('DRYRUN OK file=' + file.getName() + ' id=' + file.getId() +
-' sizeBytes=' + blob.getBytes().length + ' contentType=' + blob.getContentType());
-}
-
 // ========================================================
 // 2d. 帳號綁定（2026-12-11 Winnie 批准）
 // ========================================================
@@ -2313,11 +2294,21 @@ if (gen.code) {
 trackSend_(sendPlatformNoticeCard_(ctx,
 isEn ? '🔗 Binding code' : '🔗 綁定碼',
 gen.code,
-isEn ? 'Valid 10 minutes, one-time. Send 「綁定 ' + gen.code + '」 on the other platform.' : '10 分鐘內有效、只能用一次。在另一個平台傳「綁定 ' + gen.code + '」即可。',
+isEn ? 'Valid 10 minutes, one-time. Copy the next message and paste it on the other platform.' : '10 分鐘內有效、只能用一次。複製下一則訊息，貼到另一個平台送出即可。',
 [],
 (isEn ? '🔗 Your binding code: ' : '🔗 你的綁定碼：') + gen.code +
-(isEn ? '\nValid 10 minutes, one-time use.' : '\n10 分鐘內有效、只能用一次。'),
+(isEn ? '\nValid 10 minutes, one-time use. Copy the next message and paste it on the other platform.' : '\n10 分鐘內有效、只能用一次。複製下一則訊息，貼到另一個平台送出即可。'),
 isEn, props));
+// 好複製的一則：本文只有完整指令。Telegram 用 copy_text 按鈕一鍵複製，
+// WhatsApp / Messenger 長按即可複製整則。碼不寫入日誌。
+const bindCommand_ = '綁定 ' + gen.code;
+if (ctx.platform === 'telegram' && typeof sendTelegramCopyText_ === 'function') {
+const copyRes_ = sendTelegramCopyText_(ctx.userId.replace(/^TG:/, ''), bindCommand_,
+isEn ? '📋 Copy binding command' : '📋 一鍵複製綁定指令', props);
+if (!copyRes_ || !copyRes_.success) sendPlatformText(ctx, bindCommand_, props);
+} else {
+sendPlatformText(ctx, bindCommand_, props);
+}
 } else {
 trackSend_(sendPlatformErrorCard_(ctx,
 isEn ? '⚠️ Too many codes generated. Try again later.' : '⚠️ 綁定碼產生次數過多，請稍後再試。', isEn, props));

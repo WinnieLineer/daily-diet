@@ -6743,6 +6743,98 @@ function generateAdminOtpFlex(otpCode, validMinutes) {
 }
 
 /**
+ * 🔗 帳號綁定碼 Flex 卡片（2026-12-11 Winnie：一個按鈕複製）
+ * LINE clipboard action（LINE 14+）一鍵複製完整指令「綁定 <碼>」，
+ * 貼到 WhatsApp / Messenger / Telegram 即可；另有純碼複製與
+ * WhatsApp 深連結（wa.me 預填指令，點開直接送出）。
+ * 舊版 LINE 不支援 clipboard 時，呼叫端另送一則純文字指令供長按複製。
+ */
+function generateBindCodeFlex(bindCode, isEn) {
+  const code = String(bindCode || '');
+  const command = '綁定 ' + code;
+  return {
+    type: 'flex',
+    altText: isEn ? ('🔗 [Binding code] ' + code + ' (valid 10 minutes)') : ('🔗 【綁定碼】' + code + '（10 分鐘有效）'),
+    contents: {
+      type: 'bubble',
+      size: 'kilo',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#18181B',
+        paddingAll: '14px',
+        contents: [
+          { type: 'text', text: isEn ? '🔗 Account binding code' : '🔗 帳號綁定碼', color: '#FFFFFF', weight: 'bold', size: 'md', wrap: true },
+          { type: 'text', text: isEn ? 'Valid 10 minutes · one-time use' : '10 分鐘內有效 · 只能用一次', color: '#FDE047', size: 'xxs', weight: 'bold', margin: 'xs', wrap: true }
+        ]
+      },
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#FFFFFF',
+        paddingAll: '16px',
+        spacing: 'md',
+        contents: [
+          {
+            type: 'box',
+            layout: 'vertical',
+            backgroundColor: '#FEF9C3',
+            borderColor: '#000000',
+            borderWidth: '2px',
+            cornerRadius: '12px',
+            paddingAll: '12px',
+            alignItems: 'center',
+            contents: [
+              { type: 'text', text: code, weight: 'bold', size: 'xxl', color: '#18181B', align: 'center', wrap: true }
+            ]
+          },
+          {
+            type: 'text',
+            text: isEn
+              ? 'Tap copy, then paste it in WhatsApp / Messenger / Telegram to link that account to this main account (shared records, goals and weight). 🐼'
+              : '點下方按鈕複製，貼到 WhatsApp / Messenger / Telegram 送出，即可把那個帳號綁定到這個主帳號，共用飲食紀錄、目標與體重。🐼',
+            size: 'xs',
+            color: '#52525B',
+            wrap: true
+          }
+        ]
+      },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '14px',
+        contents: [
+          {
+            type: 'button',
+            action: { type: 'clipboard', label: isEn ? '📋 Copy binding command' : '📋 一鍵複製綁定指令', clipboardText: command },
+            style: 'primary',
+            color: '#16A34A',
+            height: 'sm'
+          },
+          {
+            type: 'button',
+            action: { type: 'clipboard', label: isEn ? '📋 Copy code only' : '📋 複製純綁定碼', clipboardText: code },
+            style: 'secondary',
+            height: 'sm'
+          },
+          {
+            type: 'button',
+            action: {
+              type: 'uri',
+              label: isEn ? '💬 Open WhatsApp to bind' : '💬 開啟 WhatsApp 直接綁定',
+              uri: 'https://wa.me/886906182355?text=' + encodeURIComponent(command)
+            },
+            style: 'link',
+            height: 'sm'
+          }
+        ]
+      }
+    }
+  };
+}
+
+/**
  * ☕ 生成支持與贊助專案 Flex 卡片 (Neo-Brutalist 風格)
  */
 function generateSponsorFlex(persona = 'tsundere', userLang = 'zh') {

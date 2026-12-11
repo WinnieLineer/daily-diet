@@ -341,8 +341,34 @@ const GoalSettings = ({
   const [bindCode, setBindCode] = useState('');
   const [bindCodeBusy, setBindCodeBusy] = useState(false);
   const [bindCodeError, setBindCodeError] = useState('');
+  const [bindCopied, setBindCopied] = useState('');
+  const handleCopyBindCode = async (text, which) => {
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (e) { ok = false; }
+    if (!ok) {
+      // Fallback：暫時 textarea + execCommand（舊瀏覽器 / 非安全上下文）
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (e) { ok = false; }
+    }
+    setBindCopied(ok ? which : 'fail');
+    setTimeout(() => setBindCopied(''), 2500);
+  };
   const handleGenerateBindCode = async () => {
-    setBindCodeBusy(true); setBindCodeError(''); setBindCode('');
+    setBindCodeBusy(true); setBindCodeError(''); setBindCode(''); setBindCopied('');
     try {
       const uid = safeGetStorage('line_user_id') || (typeof getOrCreateClientId === 'function' ? getOrCreateClientId() : '');
       const res = await fetch(GAS_API_URL, {
@@ -3410,7 +3436,24 @@ const GoalSettings = ({
                       <h4 className="font-black">🔗 帳號綁定碼</h4>
                       <p className="text-xs font-bold text-zinc-500">在 LINE / WhatsApp / Messenger / Telegram 傳「綁定 &lt;碼&gt;」，即可共用飲食紀錄、目標與體重。10 分鐘內有效、只能用一次。</p>
                       {bindCode ? (
-                        <p className="text-3xl font-black tracking-[0.3em] select-all">{bindCode}</p>
+                        <div className="space-y-2">
+                          <p className="text-3xl font-black tracking-[0.3em] select-all">{bindCode}</p>
+                          <div className="flex flex-wrap justify-center gap-2">
+                            <button type="button" onClick={() => handleCopyBindCode('綁定 ' + bindCode, 'command')}
+                              className="px-4 py-2 bg-green-400 border-2 border-black rounded-xl font-black active:scale-95 transition-transform">
+                              {bindCopied === 'command' ? '✅ 已複製！貼到其他平台送出' : '📋 一鍵複製綁定指令'}
+                            </button>
+                            <button type="button" onClick={() => handleCopyBindCode(bindCode, 'code')}
+                              className="px-4 py-2 bg-white border-2 border-black rounded-xl font-black active:scale-95 transition-transform">
+                              {bindCopied === 'code' ? '✅ 已複製綁定碼' : '📋 複製純綁定碼'}
+                            </button>
+                            <a href={'https://wa.me/886906182355?text=' + encodeURIComponent('綁定 ' + bindCode)} target="_blank" rel="noreferrer"
+                              className="px-4 py-2 bg-white border-2 border-black rounded-xl font-black active:scale-95 transition-transform">
+                              💬 開啟 WhatsApp 直接綁定
+                            </a>
+                          </div>
+                          {bindCopied === 'fail' && <p className="text-xs font-bold text-rose-600">複製失敗，請長按上方綁定碼手動複製</p>}
+                        </div>
                       ) : (
                         <button type="button" disabled={bindCodeBusy} onClick={handleGenerateBindCode}
                           className="px-4 py-2 bg-yellow-300 border-2 border-black rounded-xl font-black active:scale-95 transition-transform disabled:opacity-50">

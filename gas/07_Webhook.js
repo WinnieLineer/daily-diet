@@ -3796,12 +3796,21 @@ function doPost(e) {
           if (userText === '綁定碼' || userText === '绑定码' || userText.toLowerCase() === 'bind code') {
             const gen = (typeof generateBindCode_ === 'function') ? generateBindCode_(userId, props) : { error: 'invalid' };
             recordSystemLog('帳號綁定', userId, userText, '', gen.code ? '已產生綁定碼' : '綁定碼產生失敗（限流）');
-            replyTextMessage(replyToken, gen.code
-              ? (isEn
-                ? '🔗 Your binding code: ' + gen.code + '\nValid 10 minutes, one-time use.\nSend 「綁定 ' + gen.code + '」 in WhatsApp / Messenger / Telegram to link that account to this main account and share records, goals and weight. 🐼'
-                : '🔗 你的綁定碼：' + gen.code + '\n10 分鐘內有效、只能用一次。\n在 WhatsApp / Messenger / Telegram 傳「綁定 ' + gen.code + '」，即可把那個帳號綁定到這個主帳號，共用飲食紀錄、目標與體重。🐼')
-              : (isEn ? '⚠️ Too many codes generated. Please try again later.' : '⚠️ 綁定碼產生次數過多，請稍後再試。'),
-              CHANNEL_ACCESS_TOKEN, userId, props);
+            if (gen.code && typeof generateBindCodeFlex === 'function') {
+              // Flex 卡片一鍵複製（clipboard action）+ 純文字指令一則，
+              // 舊版 LINE 不支援 clipboard 時可長按複製。碼不寫入日誌。
+              replyFlexMessage(replyToken, [
+                generateBindCodeFlex(gen.code, isEn),
+                { type: 'text', text: '綁定 ' + gen.code }
+              ], CHANNEL_ACCESS_TOKEN, userId, props);
+            } else {
+              replyTextMessage(replyToken, gen.code
+                ? (isEn
+                  ? '🔗 Your binding code: ' + gen.code + '\nValid 10 minutes, one-time use.\nSend 「綁定 ' + gen.code + '」 in WhatsApp / Messenger / Telegram to link that account to this main account and share records, goals and weight. 🐼'
+                  : '🔗 你的綁定碼：' + gen.code + '\n10 分鐘內有效、只能用一次。\n在 WhatsApp / Messenger / Telegram 傳「綁定 ' + gen.code + '」，即可把那個帳號綁定到這個主帳號，共用飲食紀錄、目標與體重。🐼')
+                : (isEn ? '⚠️ Too many codes generated. Please try again later.' : '⚠️ 綁定碼產生次數過多，請稍後再試。'),
+                CHANNEL_ACCESS_TOKEN, userId, props);
+            }
             continue;
           }
           if (userText === '綁定狀態' || userText.toLowerCase() === 'link status') {

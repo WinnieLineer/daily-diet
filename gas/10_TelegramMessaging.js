@@ -177,6 +177,25 @@ function sendTelegramText(chatId, text, props, withKeyboard) {
 }
 
 /**
+ * 傳一則帶 copy_text 按鈕的訊息（Telegram Bot API copy_text，
+ * 一鍵複製到剪貼簿）。用於綁定碼：按鈕複製完整指令「綁定 <碼>」，
+ * 訊息本文也只有指令本身，長按亦可複製。失敗時呼叫端退回純文字。
+ */
+function sendTelegramCopyText_(chatId, text, buttonLabel, props) {
+  if (!chatId || !text) return { success: false, error: '缺少 chatId 或文字' };
+  if (!props) props = PropertiesService.getScriptProperties();
+  return telegramApiPost_('sendMessage', {
+    chat_id: chatId,
+    text: String(text),
+    reply_markup: {
+      inline_keyboard: [[
+        { text: String(buttonLabel || '📋 複製').slice(0, 30), copy_text: { text: String(text).slice(0, 256) } }
+      ]]
+    }
+  }, props);
+}
+
+/**
  * 回應 callback_query，消除用戶端按鈕上的等待轉圈。
  * 應在收到 callback_query 後盡快呼叫（處理訊息前先回應一次即可）。
  */
