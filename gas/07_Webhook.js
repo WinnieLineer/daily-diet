@@ -2386,6 +2386,23 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
+    // ✈️ Telegram Bot API Webhook 事件路由 (10_TelegramMessaging.js)
+    // 必須放在 LINE 區段之前：Telegram 的更新物件有 update_id + message /
+    // callback_query，沒有 LINE 的 events / secret；在此直接交給
+    // handleTelegramEvents 處理並回 {status:'ok'}，不走 LINE 流程。
+    // Telegram 不做 hub 驗證，但 isTelegramUpdate 會先檢查更新結構
+    // （有 update_id 且含帶 chat id 的 message / edited_message / callback_query），
+    // 結構不符的 POST 不會走進此路由。
+    if (data && typeof isTelegramUpdate === 'function' && isTelegramUpdate(data)) {
+      if (typeof handleTelegramEvents === 'function') {
+        handleTelegramEvents(data, props, GEMINI_API_KEY, GITHUB_PAT);
+      } else {
+        console.warn('⚠️ [平台路由] 10_TelegramMessaging.js 尚未部署，無法處理 Telegram 事件');
+      }
+      return ContentService.createTextOutput(JSON.stringify({ status: 'ok' }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
     // 🛡️ LINE Webhook 事件安全驗證
     const CHANNEL_SECRET = props.getProperty('LINE_CHANNEL_SECRET');
     const REQUIRE_WEBHOOK_SECRET = props.getProperty('REQUIRE_WEBHOOK_SECRET') === 'true';

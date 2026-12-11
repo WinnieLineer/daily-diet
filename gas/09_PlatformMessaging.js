@@ -30,6 +30,9 @@
 * 使用者身分（避免與 LINE U... ID 撞號）：
 * Messenger：FB:<page-scoped-user-id>
 * WhatsApp：WA:<手機號碼，國際格式，不含 +>
+* Telegram：TG:<chat_id>（見 10_TelegramMessaging.js；sendPlatformText /
+* sendPlatformTextWithActions / platformHelpText_ / handlePlatformMessage
+* 內的 Telegram 分支在本檔標註）。
 * 這兩個前綴 ID 會直接當作 getTodayLogs / saveMealLog / getUserGoals 等
 * 函式的 userId 使用，因此各平台的飲食紀錄彼此獨立，也與 LINE 紀錄獨立。
 * 若同一人想在三個平台看到同一份紀錄，需要另外做帳號綁定（v1 不做）。
@@ -301,6 +304,11 @@ return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, quickRepli
 if (ctx.platform === 'whatsapp') {
 return sendWhatsAppText(ctx.userId.replace(/^WA:/, ''), text, props, quickRepliesOrButtons);
 }
+// Telegram 分支（10_TelegramMessaging.js）：quickRepliesOrButtons 在此路徑不使用，
+// 要掛按鈕請走 sendPlatformTextWithActions。
+if (ctx.platform === 'telegram') {
+return sendTelegramText(ctx.userId.replace(/^TG:/, ''), text, props, false);
+}
 console.warn('⚠️ [平台傳送] 未知平台：' + ctx.platform);
 return { success: false, error: '未知平台：' + ctx.platform};
 }
@@ -438,6 +446,10 @@ if (res && res.success && String(text || '').length > 1024) {
 sendWhatsAppButtonsFollowUp_(phone, props, platformWhatsAppActions_());
 }
 return res;
+}
+// Telegram：掛 inline keyboard 主選單（10_TelegramMessaging.js）
+if (ctx.platform === 'telegram') {
+return sendTelegramText(ctx.userId.replace(/^TG:/, ''), text, props, true);
 }
 return sendPlatformText(ctx, text, props);
 }
@@ -805,7 +817,8 @@ return title + '\n' + lines.join('\n');
 * 反之亦然），其餘指令內容兩邊相同。
 */
 function platformHelpText_(isEn, platform) {
-const platformName = platform === 'whatsapp'? 'WhatsApp': 'Messenger';
+const platformName = platform === 'whatsapp' ? 'WhatsApp'
+  : platform === 'telegram' ? 'Telegram' : 'Messenger';
 if (isEn) {
 return '🐼 Daily-Diet Panda Coach — commands (' + platformName + ')\n' +
 '· Send a food photo: I will analyze it and log it.\n' +
@@ -1005,7 +1018,8 @@ return false;
 */
 function handlePlatformMessage(ctx, props, geminiApiKey, githubPat) {
 const userId = ctx.userId;
-const platformLabel = ctx.platform === 'messenger'? 'Messenger': 'WhatsApp';
+const platformLabel = ctx.platform === 'messenger' ? 'Messenger'
+  : ctx.platform === 'telegram' ? 'Telegram' : 'WhatsApp';
 
 // 🔗 自動取得或建立該用戶專屬 Gist（與 LINE 相同機制，key 以 FB:/WA: 前綴區分）
 let userGistId = '';
