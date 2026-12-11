@@ -733,6 +733,45 @@ if (!target || target <= 0) return 0;
 return Math.max(0, Math.min(1, (Number(value) || 0) / target));
 }
 
+/** 估算文字寬度（em）：全形/中日韓/emoji 約 1、半形約 0.55、空白 0.3。用於版面預留，避免文字溢出重疊。 */
+function platformCardTextUnits_(s) {
+var str = String(s == null ? '' : s);
+var units = 0;
+for (var i = 0; i < str.length; i++) {
+var c = str.charCodeAt(i);
+if (c === 32) units += 0.3;
+else if (c < 128) units += 0.55;
+else if (c >= 0xD800 && c <= 0xDFFF) units += 0.5; // surrogate pair 合計 1em
+else units += 1;
+}
+return units;
+}
+
+/** 把文字截到 maxUnits em 寬內（超出加 …），保證單列不換行溢出。 */
+function platformCardFitText_(s, maxUnits) {
+var str = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+if (platformCardTextUnits_(str) <= maxUnits) return str;
+var out = '';
+var units = 0;
+for (var i = 0; i < str.length; i++) {
+var w = platformCardTextUnits_(str.charAt(i));
+if (units + w > maxUnits - 0.9) break;
+out += str.charAt(i);
+units += w;
+}
+return out.replace(/\s+$/, '') + '…';
+}
+
+/** 估算文字在 widthPx 寬、font pt 下會佔幾列（含明確換行）。 */
+function platformCardWrapLines_(s, widthPx, font) {
+var parts = String(s == null ? '' : s).split('\n');
+var total = 0;
+for (var i = 0; i < parts.length; i++) {
+total += Math.max(1, Math.ceil(platformCardTextUnits_(parts[i]) * font / widthPx));
+}
+return total;
+}
+
 // ---------- Slides 繪圖小工具（座標以 720x405 為設計基準，依實際頁面等比縮放） ----------
 
 function cardRect_(slide, x, y, w, h, fill, lineColor) {
@@ -796,57 +835,85 @@ function Y(v) { return v * sy; }
 // 餐點列 25pt、行高 38；進度條標籤/數值 17pt；hero 48pt；標題 30pt。
 slide.getBackground().setSolidFill('#FFF3D6');
 cardRect_(slide, X(10), Y(10), X(700), Y(385), '#FFFFFF', '#FCD34D');
-// Header 黃色品牌帶
+// Header 黃色品牌帶（標題/副標盒子不重疊，長標題先截寬）
 cardRect_(slide, X(10), Y(10), X(700), Y(46), '#FDE047');
-cardText_(slide, spec.title || 'Daily Diet', X(32), Y(17), X(440), Y(36), 29, true, '#18181B');
-cardText_(slide, spec.subtitle || '🐼 熊貓教練', X(468), Y(26), X(220), Y(26), 17, true, '#713F12', SlidesApp.ParagraphAlignment.END);
+cardText_(slide, platformCardFitText_(spec.title || 'Daily Diet', 428 / 29), X(32), Y(17), X(428), Y(36), 29, true, '#18181B');
+cardText_(slide, platformCardFitText_(spec.subtitle || '🐼 熊貓教練', 220 / 17), X(468), Y(26), X(220), Y(26), 17, true, '#713F12', SlidesApp.ParagraphAlignment.END);
 
 var bars = (spec.bars || []).slice(0, 4);
 var lines = spec.lines || [];
 var footerInHero = bars.length > 0 && lines.length > 0;
 
-// Hero（左欄大字）+ heroSub + footer highlight（有餐點列時放左欄省高度）
+// 流式版面（2026-12-11 重疊 bug 修復）：每一區依實際列數預留高度，
+// 下一區從上一區結束 + 間隔開始，禁止固定座標互相壓到。
+// Hero（左欄大字）：依寬度縮字級，最多 2 列，超出截寬
+var heroY = 62;
+var heroFont = 46;
+var heroText = '';
+var heroH = 0;
 if (spec.hero) {
-cardText_(slide, spec.hero, X(32), Y(64), X(330), Y(54), 46, true, '#18181B');
+var heroUnits = platformCardTextUnits_(spec.hero);
+heroFont = heroUnits <= 7.5 ? 46 : (heroUnits <= 10 ? 36 : 30);
+heroText = platformCardFitText_(spec.hero, 330 / heroFont * 2);
+var heroLines = Math.min(2, platformCardWrapLines_(heroText, 330, heroFont));
+heroH = Math.ceil(heroLines * heroFont * 1.18);
+cardText_(slide, heroText, X(32), Y(heroY), X(330), Y(heroH), heroFont, true, '#18181B');
 }
+// heroSub：依換行/寬度估列數（最多 3 列），高度照列數預留
+var heroSubY = heroY + heroH + 8;
+var heroSubH = 0;
 if (spec.heroSub) {
-cardText_(slide, spec.heroSub, X(32), Y(122), X(330), Y(58), 19, false, '#52525B');
+var subLines = Math.min(3, platformCardWrapLines_(spec.heroSub, 330, 19));
+var subText = String(spec.heroSub).split('\n').slice(0, 3).join('\n');
+if (platformCardWrapLines_(subText, 330, 19) > 3) {
+subText = platformCardFitText_(subText.replace(/\n/g, ' '), 330 / 19 * 3);
+subLines = 3;
 }
+heroSubH = subLines * 25;
+cardText_(slide, subText, X(32), Y(heroSubY), X(330), Y(heroSubH), 19, false, '#52525B');
+}
+var leftEnd = heroSubY + heroSubH;
+// footer highlight（還可吃）：左欄獨立一列，自己的預留高度，不與餐點列重疊
+var footerH = 0;
 if (footerInHero && spec.footer) {
-cardText_(slide, spec.footer, X(32), Y(184), X(340), Y(30), 22, true, '#B45309');
+footerH = 28;
+cardText_(slide, platformCardFitText_(spec.footer, 340 / 22), X(32), Y(leftEnd + 4), X(340), Y(footerH), 22, true, '#B45309');
+leftEnd = leftEnd + 4 + footerH;
 }
 
-// 進度條（右欄全寬對齊：標籤左、數值右）
+// 進度條（右欄：標籤左、數值右，盒子不重疊）
 var by = 66;
 for (var i = 0; i < bars.length; i++) {
-cardText_(slide, bars[i].label, X(386), Y(by), X(130), Y(24), 17, true, '#3F3F46');
-cardText_(slide, bars[i].valueText, X(486), Y(by), X(202), Y(24), 17, false, '#52525B', SlidesApp.ParagraphAlignment.END);
+cardText_(slide, platformCardFitText_(bars[i].label, 124 / 17), X(386), Y(by), X(124), Y(24), 17, true, '#3F3F46');
+cardText_(slide, platformCardFitText_(bars[i].valueText, 172 / 17), X(516), Y(by), X(172), Y(24), 17, false, '#52525B', SlidesApp.ParagraphAlignment.END);
 cardRect_(slide, X(386), Y(by + 26), X(302), Y(12), '#E4E4E7');
 cardRect_(slide, X(386), Y(by + 26), X(Math.max(12, Math.round(302 * platformCardPct_(bars[i].pct, 1)))), Y(12), bars[i].color);
 by += 42;
 }
+var barsEnd = bars.length > 0 ? 66 + (bars.length - 1) * 42 + 38 : 0;
 
-// 內文列：逐列疏排（25pt / 行高 38），依剩餘高度截斷，寧少勿擠
-var bottomLimit = (!footerInHero && spec.footer) ? 348 : 388;
-var lineY = bars.length > 0 ? (bars.length <= 3 ? 202 : 238) : 188;
+// 內文列：從左欄與進度條兩者較低處 + 分隔線之後開始，逐列疏排
+var bottomLimit = (!footerInHero && spec.footer) ? 348 : 390;
+var dividerY = Math.max(leftEnd, barsEnd) + 6;
+var lineY = dividerY + 8;
 if (lines.length > 0 && lineY < bottomLimit - 30) {
-cardRect_(slide, X(32), Y(lineY - 8), X(656), Y(3), '#FDE68A');
-var rowH = 36;
+cardRect_(slide, X(32), Y(dividerY), X(656), Y(3), '#FDE68A');
+var rowH = 33;
 var maxRows = Math.max(1, Math.floor((bottomLimit - lineY) / rowH));
 var shown = lines.slice(0, maxRows);
 if (lines.length > maxRows && maxRows > 1) {
 shown = lines.slice(0, maxRows - 1);
-shown.push('· …');
+shown.push('…還有 ' + (lines.length - maxRows + 1) + ' 項');
 }
 for (var j = 0; j < shown.length; j++) {
-cardText_(slide, shown[j], X(32), Y(lineY + j * rowH), X(656), Y(rowH), 24, false, '#27272A');
+cardText_(slide, platformCardFitText_(shown[j], 656 / 23), X(32), Y(lineY + j * rowH), X(656), Y(rowH), 23, false, '#27272A');
 }
 }
 
 // Footer band（無餐點列或無進度條時）
 if (spec.footer && !footerInHero) {
 cardRect_(slide, X(10), Y(352), X(700), Y(43), '#FEF08A');
-cardText_(slide, spec.footer, X(32), Y(361), X(656), Y(30), 24, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
+cardText_(slide, platformCardFitText_(spec.footer, 656 / 24), X(32), Y(361), X(656), Y(30), 24, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
 }
 
 pres.saveAndClose();
@@ -1025,6 +1092,53 @@ bars: [],
 lines: (lines || []).map(function (l) { return platformCardTruncate_(l, 38); }).slice(0, 5),
 footer: footer || (isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續')
 };
+}
+
+/**
+* TEMP（2026-12-11 卡片重疊修復目視檢查）：在 GAS 編輯器手動執行一次，
+* 把每種卡片範例 PNG 存到 Drive（daily-diet-card-sample-*.png）並 log file id。
+* 目視檢查通過後刪除此函式再部署。不要傳訊息給任何用戶。
+*/
+function tempCardSamplesDryRun() {
+var goals = { calories: 1495, protein: 130, water: 2275 };
+var meals = [
+{ time: '09:42', dish_name: '蘋果百香優格飲', calories: 156, protein: 5, carbs: 28, fat: 3, water: 300 },
+{ time: '09:42', dish_name: '綜合水果盒', calories: 120, protein: 2, carbs: 30, fat: 1, water: 0 },
+{ time: '13:45', dish_name: '雞肉絲飯加蛋與燙青菜', calories: 520, protein: 32, carbs: 65, fat: 16, water: 200 },
+{ time: '15:14', dish_name: '調味優酪乳', calories: 158, protein: 5, carbs: 25, fat: 4, water: 10 },
+{ time: '15:14', dish_name: '方形奶油餅乾', calories: 342, protein: 4, carbs: 42, fat: 18, water: 0 }
+];
+var samples = [
+['today-0', platformDailyCardSpec_([], goals, false)],
+['today-1', platformDailyCardSpec_(meals.slice(0, 1), goals, false)],
+['today-5', platformDailyCardSpec_(meals, goals, false)],
+['suggest-long-hero', platformGenericCardSpec_('🍽️ 下一餐吃什麼？', '無糖高纖豆漿 + 雙茶葉蛋',
+'🐼 蛋白質還差很多，這樣吃補得快又不爆卡，晚上也不會餓到睡不著喔',
+['1. 無糖高纖豆漿 + 雙茶葉蛋（320 大卡 / 28g 蛋白質）',
+'2. 雞胸肉沙拉加優格醬（450 大卡 / 42g 蛋白質）',
+'3. 高蛋白質水煮蛋白湯豆腐（380 大卡 / 35g 蛋白質）'], '', false)],
+['meal-confirm', platformMealCardSpec_(
+{ time: '12:30', dish_name: '超級無敵豪華海陸雙拼特製醬汁拌飯加溏心蛋', calories: 980, protein: 55, carbs: 90, fat: 38,
+panda_comment: '這一餐熱量比較高，晚上建議清淡一點，多喝水，蛋白質已經達標了' }, meals, goals, false)],
+['water', platformGenericCardSpec_('💧 已記錄補水', '+500ml', '今日累計喝水 1010ml', [], '', false)],
+['weight', platformGenericCardSpec_('⚖️ 體重紀錄', '65.2 公斤', '最新一筆',
+['· 2026-12-11：65.2 公斤', '· 2026-12-10：65.5 公斤', '· 2026-12-09：65.8 公斤'], '', false)],
+['weekly', platformGenericCardSpec_('📈 週報趨勢', '平均 1350 kcal', '近 7 天',
+['· 12/05 週六：1280 kcal / 95g / 💧1800ml（4 餐）', '· 12/06 週日：1420 kcal / 110g / 💧2000ml（5 餐）',
+'· 12/07 週一：1310 kcal / 102g / 💧1650ml（4 餐）', '· 12/08 週二：1490 kcal / 121g / 💧2275ml（5 餐）',
+'· 12/09 週三：1205 kcal / 88g / 💧1500ml（3 餐）', '· 12/10 週四：1388 kcal / 115g / 💧1900ml（4 餐）',
+'· 12/11 週五：1296 kcal / 48g / 💧510ml（5 餐）'], '', false)],
+['error', platformGenericCardSpec_('⚠️ 抱歉', '請再試一次', '',
+['暫時無法辨識這張照片，請換一張清楚一點的餐點照片再傳一次'], '', false)]
+];
+samples.forEach(function (s) {
+var blob = platformRenderCardPng_(s[1]);
+if (!blob) { console.log('SAMPLE FAILED ' + s[0]); return; }
+blob.setName('daily-diet-card-sample-' + s[0] + '.png');
+var file = DriveApp.createFile(blob);
+console.log('SAMPLE OK ' + s[0] + ' file=' + file.getName() + ' id=' + file.getId() +
+' sizeBytes=' + blob.getBytes().length);
+});
 }
 
 // ---------- 媒體上傳與卡片傳送 ----------
