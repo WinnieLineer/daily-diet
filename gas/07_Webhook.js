@@ -1011,6 +1011,13 @@ function doGet(e) {
     }
 
     // 1. 查詢/綁定個人 Gist ID
+    if (action === 'generateBindCode' && userId && !isGenericUserId(userId)) {
+      const gen = (typeof generateBindCode_ === 'function') ? generateBindCode_(userId, props) : { error: 'invalid' };
+      return ContentService.createTextOutput(JSON.stringify(
+        gen.code ? { status: 'ok', code: gen.code, expiresInSec: 600 } : { status: 'error', code: 'RATE_LIMIT', message: '綁定碼產生次數過多，請稍後再試' }
+      )).setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === 'getGistId' && userId) {
       if (incomingGist && !isGenericUserId(userId)) {
         if (!verifyGistOwnershipFast_(incomingGist, userId, props)) {
@@ -2575,8 +2582,12 @@ function doPost(e) {
       const event = events[i];
       const replyToken = event.replyToken;
       currentReplyToken = replyToken;
-      const userId = event.source?.userId || 'default_user';
-      currentUserId = userId;
+      const lineUserId = event.source?.userId || 'default_user';
+      // 帳號綁定解析（通用）：LINE 身分若已綁定主帳號（如 Web 帳號），
+      // 資料讀寫改走主帳號；回覆仍用 replyToken 送回這個 LINE 聊天室。
+      const userId = (typeof resolveLinkedUserId_ === 'function')
+        ? resolveLinkedUserId_(lineUserId, props) : lineUserId;
+      currentUserId = lineUserId;
       currentOperation = `LINE 事件 (${event.type})`;
       currentUserInput = '';
 
@@ -2614,14 +2625,14 @@ function doPost(e) {
       console.log(`📩 [LINE 事件收到] 用戶 ID: ${userId} | 類型: ${event.type}`);
 
       // 🌟 強制依語系綁定正確圖文選單 (突破 LINE App 本地快取)
-      if (userId && userId.startsWith('U') && userId.length >= 20) {
+      if (lineUserId && lineUserId.startsWith('U') && lineUserId.length >= 20) {
         const userLang = getUserLanguage(userId, props);
         const targetMenuId = (userLang === 'en')
           ? props.getProperty('ENGLISH_RICH_MENU_ID')
           : props.getProperty('CURRENT_RICH_MENU_ID');
         if (targetMenuId) {
           try {
-            UrlFetchApp.fetch('https://api.line.me/v2/bot/user/' + userId + '/richmenu/' + targetMenuId, {
+            UrlFetchApp.fetch('https://api.line.me/v2/bot/user/' + lineUserId + '/richmenu/' + targetMenuId, {
               method: 'post',
               headers: { 'Authorization': 'Bearer ' + CHANNEL_ACCESS_TOKEN },
               muteHttpExceptions: true
@@ -3628,6 +3639,59 @@ function doPost(e) {
             recordSystemLog('歡迎引導', userId, userText, '', '回傳極速上手歡迎卡片與3招神速記法');
             const welcomeFlex = generateWelcomeFlex(userId, LIFF_ID, userGistId, userLang);
             replyFlexMessage(replyToken, welcomeFlex, CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
+          }
+
+          // 🔗 帳號綁定兌換（通用）：在 Web / 其他平台取得綁定碼後，在 LINE 傳「綁定 <碼>」
+          const lineBindMatch = userText.match(/^(?:綁定|绑定|bind|link)\s+([A-Za-z0-9\s-]{4,16})$/i);
+          if (lineBindMatch && typeof redeemBindCode_ === 'function') {
+            const result = redeemBindCode_(lineUserId, lineBindMatch[1], props);
+            recordSystemLog('帳號綁定', lineUserId, '綁定兌換', '', '結果：' + result.status);
+            replyTextMessage(replyToken,
+              result.status === 'ok'
+                ? (isEn ? '🔗 Linked! This LINE account now shares records, goals and weight with your main account. 🐼' : '🔗 綁定成功！這個 LINE 帳號已與主帳號共用飲食紀錄、目標與體重。🐼')
+              : result.status === 'already'
+                ? (isEn ? '🔗 Already linked to that main account. 🐼' : '🔗 已經綁定該主帳號囉。🐼')
+              : result.status === 'already-other'
+                ? (isEn ? '🔗 Already linked to another account. Send 解除綁定 first.' : '🔗 已綁定其他帳號，請先傳「解除綁定」。')
+              : result.status === 'rate'
+                ? (isEn ? '⚠️ Too many failed attempts. Try again in 10 minutes.' : '⚠️ 失敗次數過多，10 分鐘後再試。')
+                : (isEn ? '⚠️ Invalid or expired code. Get a fresh one (綁定碼) and try within 10 minutes.' : '⚠️ 綁定碼無效或已過期，請重新取得（傳「綁定碼」）後 10 分鐘內再試。'),
+              CHANNEL_ACCESS_TOKEN, lineUserId, props);
+            continue;
+          }
+          if ((userText === '解除綁定' || userText === '解除绑定' || userText.toLowerCase() === 'unlink') &&
+              typeof unlinkAccount_ === 'function') {
+            const wasLinked = unlinkAccount_(lineUserId, props);
+            replyTextMessage(replyToken, wasLinked
+              ? (isEn ? '🔗 Unlinked. Back to this LINE account\'s own records; nothing was deleted. 🐼' : '🔗 已解除綁定，回到這個 LINE 帳號自己的紀錄，資料都還在。🐼')
+              : (isEn ? '🔗 This LINE account is not linked to a main account. 🐼' : '🔗 這個 LINE 帳號目前沒有綁定主帳號。🐼'),
+              CHANNEL_ACCESS_TOKEN, lineUserId, props);
+            continue;
+          }
+
+          // 🔗 帳號綁定碼：產生一次性碼，在 WhatsApp / Messenger / Telegram 傳「綁定 <碼>」
+          if (userText === '綁定碼' || userText === '绑定码' || userText.toLowerCase() === 'bind code') {
+            const gen = (typeof generateBindCode_ === 'function') ? generateBindCode_(userId, props) : { error: 'invalid' };
+            recordSystemLog('帳號綁定', userId, userText, '', gen.code ? '已產生綁定碼' : '綁定碼產生失敗（限流）');
+            replyTextMessage(replyToken, gen.code
+              ? (isEn
+                ? '🔗 Your binding code: ' + gen.code + '\nValid 10 minutes, one-time use.\nSend 「綁定 ' + gen.code + '」 in WhatsApp / Messenger / Telegram to link that account to this main account and share records, goals and weight. 🐼'
+                : '🔗 你的綁定碼：' + gen.code + '\n10 分鐘內有效、只能用一次。\n在 WhatsApp / Messenger / Telegram 傳「綁定 ' + gen.code + '」，即可把那個帳號綁定到這個主帳號，共用飲食紀錄、目標與體重。🐼')
+              : (isEn ? '⚠️ Too many codes generated. Please try again later.' : '⚠️ 綁定碼產生次數過多，請稍後再試。'),
+              CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
+          }
+          if (userText === '綁定狀態' || userText.toLowerCase() === 'link status') {
+            const linkedIds = (typeof listLinkedPlatformIds_ === 'function') ? listLinkedPlatformIds_(userId, props) : [];
+            replyTextMessage(replyToken, linkedIds.length > 0
+              ? (isEn ? '🔗 Linked accounts:\n' : '🔗 已綁定的帳號：\n') + linkedIds.map(function (id) {
+                  return '· ' + (id.indexOf('WA:') === 0 ? 'WhatsApp …' + id.slice(-4)
+                    : id.indexOf('FB:') === 0 ? 'Messenger …' + id.slice(-4)
+                    : id.indexOf('TG:') === 0 ? 'Telegram …' + id.slice(-4) : id);
+                }).join('\n') + (isEn ? '\nSend 解除綁定 on that platform to unlink.' : '\n在該平台傳「解除綁定」可取消。')
+              : (isEn ? '🔗 No linked accounts yet. Send 綁定碼 to get a binding code. 🐼' : '🔗 目前沒有綁定的帳號。傳「綁定碼」取得綁定碼後，在其他平台傳「綁定 <碼>」即可。🐼'),
+              CHANNEL_ACCESS_TOKEN, userId, props);
             continue;
           }
 

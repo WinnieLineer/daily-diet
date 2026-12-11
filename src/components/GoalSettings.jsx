@@ -338,6 +338,25 @@ const GoalSettings = ({
 
   // 🛡️ 資安與隱私偏好狀態
   const [vaultEnabled, setVaultEnabled] = useState(() => isVaultEncryptionEnabled());
+  const [bindCode, setBindCode] = useState('');
+  const [bindCodeBusy, setBindCodeBusy] = useState(false);
+  const [bindCodeError, setBindCodeError] = useState('');
+  const handleGenerateBindCode = async () => {
+    setBindCodeBusy(true); setBindCodeError(''); setBindCode('');
+    try {
+      const uid = safeGetStorage('line_user_id') || (typeof getOrCreateClientId === 'function' ? getOrCreateClientId() : '');
+      const res = await fetch(GAS_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'generateBindCode', userId: uid })
+      });
+      const data = await res.json();
+      if (data && data.status === 'ok' && data.code) setBindCode(data.code);
+      else setBindCodeError(data?.message || '產生失敗，請稍後再試');
+    } catch (e) {
+      setBindCodeError('產生失敗，請稍後再試');
+    } finally { setBindCodeBusy(false); }
+  };
   const [telemetryDisabled, setTelemetryDisabled] = useState(() => safeGetStorage('daily_diet_disable_telemetry') === 'true');
 
   // 📝 審計追蹤：記錄前端贊助與支持行為 (無感背景日誌)
@@ -3385,6 +3404,19 @@ const GoalSettings = ({
                         Daily Diet v{APP_VERSION}
                       </h4>
                       <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">© 2026 Winnie Lin Space</p>
+                    </div>
+                    <div className="p-4 bg-yellow-50 border-4 border-black rounded-2xl shadow-neo-sm text-center space-y-2">
+                      <h4 className="font-black">🔗 帳號綁定碼</h4>
+                      <p className="text-xs font-bold text-zinc-500">在 LINE / WhatsApp / Messenger / Telegram 傳「綁定 &lt;碼&gt;」，即可共用飲食紀錄、目標與體重。10 分鐘內有效、只能用一次。</p>
+                      {bindCode ? (
+                        <p className="text-3xl font-black tracking-[0.3em] select-all">{bindCode}</p>
+                      ) : (
+                        <button type="button" disabled={bindCodeBusy} onClick={handleGenerateBindCode}
+                          className="px-4 py-2 bg-yellow-300 border-2 border-black rounded-xl font-black active:scale-95 transition-transform disabled:opacity-50">
+                          {bindCodeBusy ? '產生中…' : '產生綁定碼'}
+                        </button>
+                      )}
+                      {bindCodeError && <p className="text-xs font-bold text-rose-600">{bindCodeError}</p>}
                     </div>
                     <div className="space-y-3">
                       <div className="flex items-center justify-between px-1">
