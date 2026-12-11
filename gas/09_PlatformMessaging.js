@@ -736,13 +736,13 @@ return Math.max(0, Math.min(1, (Number(value) || 0) / target));
 // ---------- Slides 繪圖小工具（座標以 720x405 為設計基準，依實際頁面等比縮放） ----------
 
 function cardRect_(slide, x, y, w, h, fill, lineColor) {
-var shape = slide.insertShape(SlidesApp.ShapeType.ROUNDED_RECTANGLE, x, y, w, h);
+var shape = slide.insertShape(SlidesApp.ShapeType.ROUND_RECTANGLE, x, y, w, h);
 shape.getFill().setSolidFill(fill);
 if (lineColor) {
-shape.getLine().getFill().setSolidFill(lineColor);
-shape.getLine().setWeight(1);
+shape.getBorder().getLineFill().setSolidFill(lineColor);
+shape.getBorder().setWeight(1);
 } else {
-shape.getLine().setTransparent();
+shape.getBorder().setTransparent();
 }
 return shape;
 }
