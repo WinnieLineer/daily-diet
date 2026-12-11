@@ -3642,6 +3642,29 @@ function doPost(e) {
             continue;
           }
 
+          // 🛠️ 管理員監控（僅管理員；非管理員走一般流程，不回傳管理資料）
+          if ((userText === '監控' || userText.toLowerCase() === '/monitor' || userText.toLowerCase() === 'monitor') &&
+              typeof isAdminIdentity_ === 'function' && isAdminIdentity_(lineUserId, userId, props)) {
+            const stats = buildAdminMonitorStats_(props);
+            recordSystemLog('管理員監控', lineUserId, userText, '', '回傳監控卡片');
+            const monitorFlex = {
+              type: 'bubble',
+              header: { type: 'box', layout: 'vertical', backgroundColor: '#FDE047', contents: [
+                { type: 'text', text: '🛠️ 系統監控 · ' + stats.date, weight: 'bold', size: 'lg', color: '#18181B' }
+              ]},
+              body: { type: 'box', layout: 'vertical', spacing: 'sm', contents:
+                adminMonitorLines_(stats).map(function (l) {
+                  return { type: 'text', text: l, size: 'sm', color: '#27272A', wrap: true };
+                }) },
+              footer: { type: 'box', layout: 'vertical', contents: [
+                { type: 'button', style: 'primary', color: '#E11D48',
+                  action: { type: 'uri', label: '開啟完整後台', uri: ADMIN_DASHBOARD_URL } }
+              ]}
+            };
+            replyFlexMessage(replyToken, monitorFlex, CHANNEL_ACCESS_TOKEN, lineUserId, props);
+            continue;
+          }
+
           // 🔗 帳號綁定兌換（通用）：在 Web / 其他平台取得綁定碼後，在 LINE 傳「綁定 <碼>」
           const lineBindMatch = userText.match(/^(?:綁定|绑定|bind|link)\s+([A-Za-z0-9\s-]{4,16})$/i);
           if (lineBindMatch && typeof redeemBindCode_ === 'function') {

@@ -1337,6 +1337,121 @@ out.push(k.slice('ACCOUNT_LINK_'.length));
 return out;
 }
 
+// ========================================================
+// 2e. 管理員監控卡（2026-12-11 Winnie 要求：聊天室內直接看，不用開網頁點半天）
+// ========================================================
+//
+// LINE / WhatsApp / Messenger / Telegram 傳「監控」或 /monitor：
+// 只有管理員身分（ADMIN_LINE_USER_ID 本人，或已綁定到管理員主帳號的平台身分）
+// 才回傳統計卡；非管理員不回傳任何管理資料，走一般對話流程。
+// 統計只含彙總數字與錯誤摘要，不含其他用戶的私人內容、不含任何 secret。
+
+var ADMIN_DASHBOARD_URL = 'https://winnie-lin.space/daily-diet/?view=admin';
+
+function isAdminIdentity_(platformUserId, dataUserId, props) {
+try {
+if (!props) props = PropertiesService.getScriptProperties();
+var adminId = props.getProperty('ADMIN_LINE_USER_ID') || '';
+if (!adminId) return false;
+return platformUserId === adminId || dataUserId === adminId;
+} catch (e) { return false; }
+}
+
+/**
+* 今日監控統計：讀 Log Sheet 最近 800 列彙總（活躍用戶、餐點數、各平台訊息數、
+* 失敗事件數）+ platformGetSendHealth_ 本小時傳送失敗。讀不到 Sheet 時回傳 null 欄位。
+*/
+function buildAdminMonitorStats_(props) {
+var stats = {
+date: getTodayDateString(),
+activeUsers: null, mealsToday: null, messagesToday: null,
+byPlatform: { LINE: 0, WhatsApp: 0, Messenger: 0, Telegram: 0, Web: 0 },
+failuresToday: null, recentFailures: [],
+sendHealth: null
+};
+try { stats.sendHealth = platformGetSendHealth_(props); } catch (e) {}
+try {
+if (!props) props = PropertiesService.getScriptProperties();
+var sheetId = props.getProperty('LOG_SHEET_ID') || '';
+if (!sheetId) return stats;
+var ss = SpreadsheetApp.openById(sheetId);
+var sheet = ss.getSheets()[0];
+var lastRow = sheet.getLastRow();
+if (lastRow < 2) return stats;
+var startRow = Math.max(2, lastRow - 799);
+var values = sheet.getRange(startRow, 1, lastRow - startRow + 1, 7).getValues();
+var users = {};
+var meals = 0, messages = 0, failures = 0;
+var failLines = [];
+values.forEach(function (row) {
+var time = row[0] instanceof Date
+? Utilities.formatDate(row[0], 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss')
+: String(row[0] || '');
+if (time.slice(0, 10) !== stats.date) return;
+var uid = String(row[2] || '');
+var type = String(row[3] || '');
+messages++;
+if (uid) users[uid] = true;
+if (type.indexOf('照片辨識') !== -1 || type.indexOf('文字辨識') !== -1) meals++;
+if (uid.indexOf('WA:') === 0) stats.byPlatform.WhatsApp++;
+else if (uid.indexOf('FB:') === 0) stats.byPlatform.Messenger++;
+else if (uid.indexOf('TG:') === 0) stats.byPlatform.Telegram++;
+else if (uid.indexOf('U') === 0 && uid.length >= 20) stats.byPlatform.LINE++;
+else stats.byPlatform.Web++;
+if (type.indexOf('失敗') !== -1 || type.indexOf('異常') !== -1) {
+failures++;
+if (failLines.length < 3) failLines.push(time.slice(11, 16) + ' ' + type);
+}
+});
+stats.activeUsers = Object.keys(users).length;
+stats.mealsToday = meals;
+stats.messagesToday = messages;
+stats.failuresToday = failures;
+stats.recentFailures = failLines;
+} catch (e) {
+console.warn('⚠️ [管理員監控] 統計讀取失敗：', e);
+}
+return stats;
+}
+
+function adminMonitorLines_(stats) {
+var bp = stats.byPlatform;
+var lines = [
+'👥 今日活躍用戶：' + (stats.activeUsers == null ? '—' : stats.activeUsers),
+'🍽️ 今日記錄餐點：' + (stats.mealsToday == null ? '—' : stats.mealsToday),
+'💬 今日訊息：' + (stats.messagesToday == null ? '—' : stats.messagesToday) +
+'（LINE ' + bp.LINE + ' · WhatsApp ' + bp.WhatsApp + ' · Messenger ' + bp.Messenger +
+' · Telegram ' + bp.Telegram + ' · Web ' + bp.Web + '）',
+'⚠️ 今日失敗事件：' + (stats.failuresToday == null ? '—' : stats.failuresToday) +
+(stats.sendHealth ? ' · 本小時傳送失敗 ' + stats.sendHealth.hourFailures : '')
+];
+(stats.recentFailures || []).forEach(function (f) { lines.push('· ' + f); });
+if (stats.sendHealth && stats.sendHealth.lastFailure) {
+lines.push('最近傳送失敗：' + stats.sendHealth.lastFailure.platform +
+' HTTP ' + stats.sendHealth.lastFailure.code + '（' + stats.sendHealth.lastFailure.time + '）');
+}
+return lines;
+}
+
+function adminMonitorText_(stats) {
+return '🛠️ Daily Diet 監控（' + stats.date + '）\n' +
+adminMonitorLines_(stats).join('\n') +
+'\n📊 完整後台：' + ADMIN_DASHBOARD_URL;
+}
+
+function adminMonitorCardSpec_(stats) {
+return platformGenericCardSpec_(
+'🛠️ 系統監控 · ' + stats.date.slice(5).replace('-', '/'),
+(stats.activeUsers == null ? '—' : stats.activeUsers) + ' 位活躍用戶',
+'今日餐點 ' + (stats.mealsToday == null ? '—' : stats.mealsToday) +
+' · 訊息 ' + (stats.messagesToday == null ? '—' : stats.messagesToday) +
+' · 失敗 ' + (stats.failuresToday == null ? '—' : stats.failuresToday),
+adminMonitorLines_(stats),
+'📊 完整後台見訊息連結',
+false
+);
+}
+
 /**
 * 傳「今日」總結：WhatsApp / Messenger 先試圖片卡片 + 按鈕，
 * Messenger 卡片失敗再試輪播卡片，最後退回純文字 + 可點按主選單。
@@ -1927,6 +2042,14 @@ recordSystemLog(type, userId, input, aiResult, output + sentNote, ctx.platform);
 } catch (logErr) {
 console.warn('⚠️ [平台] 寫系統日誌失敗 (回覆已送出，不影響用戶):', logErr);
 }
+}
+
+// 🛠️ 管理員監控（僅管理員身分；非管理員不回傳管理資料，走一般流程）
+if ((text === '監控' || lower === '/monitor' || lower === 'monitor') &&
+isAdminIdentity_(ctx.userId, userId, props)) {
+const stats = buildAdminMonitorStats_(props);
+trackSend_(sendPlatformCardReply_(ctx, adminMonitorCardSpec_(stats), adminMonitorText_(stats), props));
+return cmdDone_();
 }
 
 // 🔗 帳號綁定：綁定 <碼> / 解除綁定 / 綁定碼 / 綁定狀態
