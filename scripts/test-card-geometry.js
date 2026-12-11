@@ -25,18 +25,19 @@ function extractFunction(name) {
 }
 
 let boxes = [];
+let shapes = [];
 const shapeStub = () => ({
   getFill: () => ({ setSolidFill() {} }),
   getBorder: () => ({ getLineFill: () => ({ setSolidFill() {} }), setWeight() {}, setTransparent() {} }),
 });
 const slideStub = {
   getBackground: () => ({ setSolidFill() {} }),
-  insertShape: () => shapeStub(),
+  insertShape: (type, x, y, w, h) => { shapes.push({ type, x, y, w, h }); return shapeStub(); },
   insertTextBox: (text, x, y, w, h) => {
-    boxes.push({ text: String(text), x, y, w, h });
+    const rec = { text: String(text), x, y, w, h, size: null }; boxes.push(rec);
     return {
       getText: () => ({
-        getTextStyle: () => ({ setFontFamily() {}, setFontSize() {}, setBold() {}, setForegroundColor() {} }),
+        getTextStyle: () => ({ setFontFamily() {}, setFontSize(v) { rec.size = v; }, setBold() {}, setForegroundColor() {} }),
         getParagraphStyle: () => ({ setParagraphAlignment() {}, setLineSpacing() {} }),
       }),
       setContentAlignment() {},
@@ -48,7 +49,7 @@ const ctx = {
   console,
   PLATFORM_CARD_FONT: 'Noto Sans TC',
   SlidesApp: {
-    ShapeType: { ROUND_RECTANGLE: 'ROUND_RECTANGLE' },
+    ShapeType: { ROUND_RECTANGLE: 'ROUND_RECTANGLE', RECTANGLE: 'RECTANGLE' },
     ParagraphAlignment: { START: 'START', END: 'END', CENTER: 'CENTER' },
     ContentAlignment: { TOP: 'TOP' },
     create: () => ({
@@ -73,22 +74,22 @@ const ctx = {
   }), { cal: 0, pro: 0, carb: 0, fat: 0, wat: 510 }),
 };
 vm.createContext(ctx);
-for (const fn of ['platformCardTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
+for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_',
-  'cardRect_', 'cardText_', 'platformRenderCardPng_',
+  'cardRect_', 'cardBand_', 'cardText_', 'platformRenderCardPng_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_']) {
   vm.runInContext(extractFunction(fn), ctx);
 }
 
 let passed = 0, failed = 0;
 function renderAndCheck(name, spec) {
-  boxes = [];
+  boxes = []; shapes = [];
   const blob = ctx.platformRenderCardPng_(spec);
   const problems = [];
   if (!blob) problems.push('render 回 null');
   for (let i = 0; i < boxes.length; i++) {
     const a = boxes[i];
-    if (a.x < 10 || a.y < 10 || a.x + a.w > 710 || a.y + a.h > 395) {
+    if (a.x < 0 || a.y < 0 || a.x + a.w > 720 || a.y + a.h > 405) {
       problems.push(`超出卡片: "${a.text.slice(0, 20)}" (${a.x},${a.y},${a.w}x${a.h})`);
     }
     for (let j = i + 1; j < boxes.length; j++) {
@@ -100,6 +101,16 @@ function renderAndCheck(name, spec) {
       }
     }
   }
+  // 滿版：header 色帶貼齊頂邊全寬；不得有浮在內側的圓角外框
+  const header = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 0 && sh.y === 0 && sh.w === 720);
+  if (!header) problems.push('header 非滿版色帶');
+  const insetFrame = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.w >= 690 && sh.h >= 370);
+  if (insetFrame) problems.push('仍有內側圓角外框');
+  // 右上 logo：字級 >=22、預留寬度、不與標題重疊（重疊已由上方檢查涵蓋）
+  const logo = boxes.find(b => /熊貓教練|Panda Coach/.test(b.text));
+  if (!logo) problems.push('找不到右上 logo');
+  else if (!(logo.size >= 22)) problems.push(`logo 字級太小: ${logo.size}`);
+  else if (logo.x + logo.w > 720 - 16) problems.push('logo 貼邊無預留');
   if (problems.length) {
     failed++;
     console.log(`  ❌ ${name}\n     ${problems.join('\n     ')}`);
@@ -140,7 +151,7 @@ renderAndCheck('今日卡英文 5 餐', ctx.platformDailyCardSpec_(winnieMeals, 
   const ok = spec16.hero.startsWith(`${total16} /`) &&
     spec16.lines.length === 5 && spec16.lines[4].includes('還有 12 餐') &&
     boxes16.some(b => b.text.includes('還有 12 餐'));
-  console.log(ok ? `  ✅ 16 餐總計 ${total16} 正確、顯示前 4 餐 + 還有 12 餐` : '  ❌ 16 餐總計/截斷異常');
+  console.log(ok ? `  ✅ 16 餐總計 ${total16} 正確、顯示前 4 餐 + 還有 12 餐` : `  ❌ 16 餐異常 hero=${spec16.hero} lines=${JSON.stringify(spec16.lines)} boxes=${boxes16.map(b=>b.text).join(' | ')}`);
   ok ? passed++ : failed++;
 }
 
@@ -188,6 +199,26 @@ renderAndCheck('週報（7 天列）', ctx.platformGenericCardSpec_('📈 週報
    '· 12/11 週五：1296 kcal / 48g / 💧510ml（5 餐）'], '', false));
 renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 Language 語言', '中文',
   '已切換為中文', [], '', false));
+
+// 餐點詳細（Winnie 吃字截圖）：長評語完整顯示、蛋白質標籤存在
+{
+  const detailBoxes = renderAndCheck('餐點詳細（長評語）', ctx.platformGenericCardSpec_(
+    '🔍 餐點詳細', '方形奶油餅乾', '15:14 · 342 kcal',
+    ['🔥 342 kcal · 🍖 蛋白質 4g', '🍞 碳水 50g · 脂肪 12g · 💧 0ml',
+     '🐼 餅乾糖油偏高且蛋白質太少，這包吃完熱量預算剩不多，晚餐記得清淡一點，多補蛋白質和蔬菜喔。'], '', false));
+  const comment = detailBoxes.find(b => b.text.includes('餅乾糖油偏高'));
+  const ok = comment && comment.text.endsWith('蔬菜喔。') && !comment.text.includes('…') &&
+    detailBoxes.some(b => b.text.includes('蛋白質 4g'));
+  console.log(ok ? '  ✅ 長評語完整（句末收尾、無吃字）、蛋白質標籤存在' : `  ❌ 評語截斷: ${comment && comment.text}`);
+  ok ? passed++ : failed++;
+}
+// 句子截斷單元檢查：不切詞中
+{
+  const t = ctx.platformCardSentenceTruncate_('第一句話很完整。第二句話也完整但是太長了會超過上限需要被截掉喔喔喔', 12);
+  const ok = t === '第一句話很完整。';
+  console.log(ok ? '  ✅ 句子邊界截斷' : `  ❌ 句子截斷異常: ${t}`);
+  ok ? passed++ : failed++;
+}
 
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);
 process.exit(failed ? 1 : 0);

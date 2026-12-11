@@ -728,6 +728,22 @@ s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
+/**
+* 句子邊界截斷（2026-12-11 吃字修復）：超長時在句號/驚嘆號等句末處收尾，
+* 找不到句末才退到逗號處加 …，永遠不切在詞中間。
+*/
+function platformCardSentenceTruncate_(s, max) {
+var str = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+if (str.length <= max) return str;
+var cut = str.slice(0, max);
+var end = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'),
+cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+if (end >= max * 0.4) return cut.slice(0, end + 1).trim();
+var comma = Math.max(cut.lastIndexOf('，'), cut.lastIndexOf('、'), cut.lastIndexOf('；'), cut.lastIndexOf(', '));
+if (comma >= max * 0.4) return cut.slice(0, comma).trim() + '…';
+return cut.replace(/\s+\S*$/, '').trim() + '…';
+}
+
 function platformCardPct_(value, target) {
 if (!target || target <= 0) return 0;
 return Math.max(0, Math.min(1, (Number(value) || 0) / target));
@@ -786,6 +802,14 @@ shape.getBorder().setTransparent();
 return shape;
 }
 
+/** 滿版色帶：直角矩形貼齊圖片邊緣（2026-12-11 Winnie：邊框圓弧與圖片不符，改滿版）。 */
+function cardBand_(slide, x, y, w, h, fill) {
+var shape = slide.insertShape(SlidesApp.ShapeType.RECTANGLE, x, y, w, h);
+shape.getFill().setSolidFill(fill);
+shape.getBorder().setTransparent();
+return shape;
+}
+
 function cardText_(slide, text, x, y, w, h, size, bold, color, align) {
 var box = slide.insertTextBox(String(text || ''), x, y, w, h);
 var range = box.getText();
@@ -833,12 +857,13 @@ function X(v) { return v * sx; }
 function Y(v) { return v * sy; }
 // 設計基準 720x405（SlidesApp 無法改頁面尺寸）：大字、疏排、列數少。
 // 餐點列 25pt、行高 38；進度條標籤/數值 17pt；hero 48pt；標題 30pt。
-slide.getBackground().setSolidFill('#FFF3D6');
-cardRect_(slide, X(10), Y(10), X(700), Y(385), '#FFFFFF', '#FCD34D');
-// Header 黃色品牌帶（標題/副標盒子不重疊，長標題先截寬）
-cardRect_(slide, X(10), Y(10), X(700), Y(46), '#FDE047');
-cardText_(slide, platformCardFitText_(spec.title || 'Daily Diet', 428 / 29), X(32), Y(17), X(428), Y(36), 29, true, '#18181B');
-cardText_(slide, platformCardFitText_(spec.subtitle || '🐼 熊貓教練', 220 / 17), X(468), Y(26), X(220), Y(26), 17, true, '#713F12', SlidesApp.ParagraphAlignment.END);
+// 滿版版面（2026-12-11 Winnie 回饋）：白底鋪滿整張圖、header/footer 色帶
+// 貼齊四邊，不再有浮在內側、圓弧與圖片邊緣對不齊的圓角邊框。
+slide.getBackground().setSolidFill('#FFFFFF');
+// Header 黃色品牌帶滿版；右上 logo 放大（22pt）並預留固定寬度，與標題不重疊
+cardBand_(slide, X(0), Y(0), X(720), Y(56), '#FDE047');
+cardText_(slide, platformCardFitText_(spec.title || 'Daily Diet', 402 / 29), X(32), Y(10), X(402), Y(38), 29, true, '#18181B');
+cardText_(slide, platformCardFitText_(spec.subtitle || '🐼 熊貓教練', 254 / 22), X(442), Y(14), X(254), Y(32), 22, true, '#713F12', SlidesApp.ParagraphAlignment.END);
 
 var bars = (spec.bars || []).slice(0, 4);
 var lines = spec.lines || [];
@@ -847,73 +872,88 @@ var footerInHero = bars.length > 0 && lines.length > 0;
 // 流式版面（2026-12-11 重疊 bug 修復）：每一區依實際列數預留高度，
 // 下一區從上一區結束 + 間隔開始，禁止固定座標互相壓到。
 // Hero（左欄大字）：依寬度縮字級，最多 2 列，超出截寬
-var heroY = 62;
+var heroY = 64;
+var heroW = (spec.bars && spec.bars.length > 0) ? 330 : 656;
 var heroFont = 46;
 var heroText = '';
 var heroH = 0;
 if (spec.hero) {
 var heroUnits = platformCardTextUnits_(spec.hero);
-heroFont = heroUnits <= 7.5 ? 46 : (heroUnits <= 10 ? 36 : 30);
-heroText = platformCardFitText_(spec.hero, 330 / heroFont * 2);
-var heroLines = Math.min(2, platformCardWrapLines_(heroText, 330, heroFont));
+var heroCap = heroW / 46;
+heroFont = heroUnits <= heroCap ? 46 : (heroUnits <= heroCap * 1.35 ? 36 : 30);
+heroText = platformCardFitText_(spec.hero, heroW / heroFont * 2);
+var heroLines = Math.min(2, platformCardWrapLines_(heroText, heroW, heroFont));
 heroH = Math.ceil(heroLines * heroFont * 1.18);
-cardText_(slide, heroText, X(32), Y(heroY), X(330), Y(heroH), heroFont, true, '#18181B');
+cardText_(slide, heroText, X(32), Y(heroY), X(heroW), Y(heroH), heroFont, true, '#18181B');
 }
 // heroSub：依換行/寬度估列數（最多 3 列），高度照列數預留
-var heroSubY = heroY + heroH + 8;
+var heroSubY = heroY + heroH + 4;
 var heroSubH = 0;
 if (spec.heroSub) {
-var subLines = Math.min(3, platformCardWrapLines_(spec.heroSub, 330, 19));
-var subText = String(spec.heroSub).split('\n').slice(0, 3).join('\n');
-if (platformCardWrapLines_(subText, 330, 19) > 3) {
-subText = platformCardFitText_(subText.replace(/\n/g, ' '), 330 / 19 * 3);
-subLines = 3;
+var subMaxLines = heroW > 330 ? 4 : 3;
+var subLines = Math.min(subMaxLines, platformCardWrapLines_(spec.heroSub, heroW, 19));
+var subText = String(spec.heroSub).split('\n').slice(0, subMaxLines).join('\n');
+if (platformCardWrapLines_(subText, heroW, 19) > subMaxLines) {
+subText = platformCardSentenceTruncate_(subText.replace(/\n/g, ' '),
+Math.floor(heroW / 19 * subMaxLines));
+subLines = Math.min(subMaxLines, platformCardWrapLines_(subText, heroW, 19));
 }
 heroSubH = subLines * 25;
-cardText_(slide, subText, X(32), Y(heroSubY), X(330), Y(heroSubH), 19, false, '#52525B');
+cardText_(slide, subText, X(32), Y(heroSubY), X(heroW), Y(heroSubH), 19, false, '#52525B');
 }
 var leftEnd = heroSubY + heroSubH;
 // footer highlight（還可吃）：左欄獨立一列，自己的預留高度，不與餐點列重疊
 var footerH = 0;
 if (footerInHero && spec.footer) {
 footerH = 28;
-cardText_(slide, platformCardFitText_(spec.footer, 340 / 22), X(32), Y(leftEnd + 4), X(340), Y(footerH), 22, true, '#B45309');
-leftEnd = leftEnd + 4 + footerH;
+cardText_(slide, platformCardFitText_(spec.footer, 340 / 22), X(32), Y(leftEnd + 2), X(340), Y(footerH), 22, true, '#B45309');
+leftEnd = leftEnd + 2 + footerH;
 }
 
 // 進度條（右欄：標籤左、數值右，盒子不重疊）
-var by = 66;
+var by = 72;
 for (var i = 0; i < bars.length; i++) {
 cardText_(slide, platformCardFitText_(bars[i].label, 124 / 17), X(386), Y(by), X(124), Y(24), 17, true, '#3F3F46');
 cardText_(slide, platformCardFitText_(bars[i].valueText, 172 / 17), X(516), Y(by), X(172), Y(24), 17, false, '#52525B', SlidesApp.ParagraphAlignment.END);
-cardRect_(slide, X(386), Y(by + 26), X(302), Y(12), '#E4E4E7');
-cardRect_(slide, X(386), Y(by + 26), X(Math.max(12, Math.round(302 * platformCardPct_(bars[i].pct, 1)))), Y(12), bars[i].color);
+cardRect_(slide, X(386), Y(by + 28), X(302), Y(12), '#E4E4E7');
+cardRect_(slide, X(386), Y(by + 28), X(Math.max(12, Math.round(302 * platformCardPct_(bars[i].pct, 1)))), Y(12), bars[i].color);
 by += 42;
 }
-var barsEnd = bars.length > 0 ? 66 + (bars.length - 1) * 42 + 38 : 0;
+var barsEnd = bars.length > 0 ? 72 + (bars.length - 1) * 42 + 40 : 0;
 
 // 內文列：從左欄與進度條兩者較低處 + 分隔線之後開始，逐列疏排
 var bottomLimit = (!footerInHero && spec.footer) ? 348 : 390;
-var dividerY = Math.max(leftEnd, barsEnd) + 6;
+var dividerY = Math.max(leftEnd, barsEnd) + 8;
 var lineY = dividerY + 8;
 if (lines.length > 0 && lineY < bottomLimit - 30) {
 cardRect_(slide, X(32), Y(dividerY), X(656), Y(3), '#FDE68A');
+// 內文列可換行（最多 2 列/項，高度照實際列數預留），長評語不再被截成「…」
 var rowH = 33;
-var maxRows = Math.max(1, Math.floor((bottomLimit - lineY) / rowH));
-var shown = lines.slice(0, maxRows);
-if (lines.length > maxRows && maxRows > 1) {
-shown = lines.slice(0, maxRows - 1);
-shown.push('…還有 ' + (lines.length - maxRows + 1) + ' 項');
+var availRows = Math.max(1, Math.floor((bottomLimit - lineY) / rowH));
+var shown = [];
+var usedRows = 0;
+for (var li = 0; li < lines.length; li++) {
+var need = Math.min(2, platformCardWrapLines_(lines[li], 656, 23));
+var reserve = (li < lines.length - 1) ? 1 : 0; // 留一列給「…還有 N 項」
+if (usedRows + need + reserve > availRows && shown.length > 0) break;
+if (usedRows + need > availRows) break;
+shown.push({ text: platformCardSentenceTruncate_(lines[li], 56), rows: need });
+usedRows += need;
 }
+var curY = lineY;
 for (var j = 0; j < shown.length; j++) {
-cardText_(slide, platformCardFitText_(shown[j], 656 / 23), X(32), Y(lineY + j * rowH), X(656), Y(rowH), 23, false, '#27272A');
+cardText_(slide, shown[j].text, X(32), Y(curY), X(656), Y(shown[j].rows * rowH), 23, false, '#27272A');
+curY += shown[j].rows * rowH;
+}
+if (shown.length < lines.length) {
+cardText_(slide, '…還有 ' + (lines.length - shown.length) + ' 項', X(32), Y(curY), X(656), Y(rowH), 23, false, '#27272A');
 }
 }
 
 // Footer band（無餐點列或無進度條時）
 if (spec.footer && !footerInHero) {
-cardRect_(slide, X(10), Y(352), X(700), Y(43), '#FEF08A');
-cardText_(slide, platformCardFitText_(spec.footer, 656 / 24), X(32), Y(361), X(656), Y(30), 24, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
+cardBand_(slide, X(0), Y(352), X(720), Y(53), '#FEF08A');
+cardText_(slide, platformCardFitText_(spec.footer, 656 / 24), X(32), Y(363), X(656), Y(32), 24, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
 }
 
 pres.saveAndClose();
@@ -946,7 +986,7 @@ if (spec && /我的 ID|My ID/.test(String(spec.title || ''))) return full;
 var parts = [];
 if (spec && spec.title) parts.push(spec.title);
 var mid = [spec && spec.hero, spec && spec.heroSub].filter(Boolean).join(' · ');
-if (mid) parts.push(platformCardTruncate_(mid, 72));
+if (mid) parts.push(platformCardSentenceTruncate_(mid, 72));
 if (spec && spec.footer && !/點下面按鈕|Tap below/.test(spec.footer)) parts.push(spec.footer);
 parts.push('👇 點按鈕繼續');
 return parts.join('\n');
@@ -1025,7 +1065,7 @@ var targets = platformCardTargets_(goals);
 var dateStr = getTodayDateString();
 var remain = targets.cal - totals.cal;
 var lines = (todayLogs || []).slice(0, 4).map(function (l) {
-return (l.time || '') + '  ' + platformCardTruncate_(l.dish_name || '', 13) +
+return (l.time || '') + '  ' + platformCardTruncate_(l.dish_name || '', 11) +
 ' — ' + (Number(l.calories) || 0) + (isEn ? ' kcal' : ' 大卡') +
 ' · ' + (isEn ? 'protein ' : '蛋白質 ') + (Number(l.protein) || 0) + 'g';
 });
@@ -1058,7 +1098,7 @@ footer: remain >= 0
 function platformMealCardSpec_(meal, todayLogs, goals, isEn) {
 var totals = platformSumTotals_(todayLogs);
 var targets = platformCardTargets_(goals);
-var comment = platformCardTruncate_(meal.panda_comment || meal.comment || '', 40);
+var comment = platformCardSentenceTruncate_(meal.panda_comment || meal.comment || '', 56);
 var lines = [];
 if (comment) lines.push('🐼 ' + comment);
 lines.push((isEn ? 'Today so far: ' : '今日累計：') + totals.cal + ' / ' + targets.cal +
@@ -1067,7 +1107,7 @@ lines.push((isEn ? 'Today so far: ' : '今日累計：') + totals.cal + ' / ' + 
 return {
 title: isEn ? '✅ Meal logged' : '✅ 已記錄',
 subtitle: (meal.time || '') + ' · 🐼 ' + (isEn ? 'Panda Coach' : '熊貓教練'),
-hero: platformCardTruncate_(meal.dish_name || (isEn ? 'Meal' : '美味餐點'), 16),
+hero: platformCardTruncate_(meal.dish_name || (isEn ? 'Meal' : '美味餐點'), 22),
 heroSub: (Number(meal.calories) || 0) + (isEn ? ' kcal' : ' 大卡') +
 ' · ' + (isEn ? 'protein ' : '蛋白質 ') + (Number(meal.protein) || 0) + 'g',
 bars: [
@@ -1086,64 +1126,12 @@ function platformGenericCardSpec_(title, hero, heroSub, lines, footer, isEn) {
 return {
 title: title,
 subtitle: isEn ? '🐼 Panda Coach' : '🐼 熊貓教練',
-hero: platformCardTruncate_(hero || '', 18),
-heroSub: platformCardTruncate_(heroSub || '', 52),
+hero: platformCardTruncate_(hero || '', 28),
+heroSub: platformCardSentenceTruncate_(heroSub || '', 120),
 bars: [],
-lines: (lines || []).map(function (l) { return platformCardTruncate_(l, 38); }).slice(0, 5),
+lines: (lines || []).map(function (l) { return platformCardSentenceTruncate_(l, 56); }).slice(0, 7),
 footer: footer || (isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續')
 };
-}
-
-/**
-* TEMP（2026-12-11 卡片重疊修復目視檢查）：在 GAS 編輯器手動執行一次，
-* 把每種卡片範例 PNG 存到 Drive（daily-diet-card-sample-*.png）並 log file id。
-* 目視檢查通過後刪除此函式再部署。不要傳訊息給任何用戶。
-*/
-function tempCardSamplesDryRun() {
-var goals = { calories: 1495, protein: 130, water: 2275 };
-var meals = [
-{ time: '09:42', dish_name: '蘋果百香優格飲', calories: 156, protein: 5, carbs: 28, fat: 3, water: 300 },
-{ time: '09:42', dish_name: '綜合水果盒', calories: 120, protein: 2, carbs: 30, fat: 1, water: 0 },
-{ time: '13:45', dish_name: '雞肉絲飯加蛋與燙青菜', calories: 520, protein: 32, carbs: 65, fat: 16, water: 200 },
-{ time: '15:14', dish_name: '調味優酪乳', calories: 158, protein: 5, carbs: 25, fat: 4, water: 10 },
-{ time: '15:14', dish_name: '方形奶油餅乾', calories: 342, protein: 4, carbs: 42, fat: 18, water: 0 }
-];
-var samples = [
-['today-0', platformDailyCardSpec_([], goals, false)],
-['today-1', platformDailyCardSpec_(meals.slice(0, 1), goals, false)],
-['today-5', platformDailyCardSpec_(meals, goals, false)],
-['today-16', platformDailyCardSpec_(Array.from({ length: 16 }, function (_, i) {
-var m = meals[i % meals.length];
-return { time: '0' + (7 + Math.floor(i / 2)) + ':' + (i % 2 ? '30' : '00'),
-dish_name: m.dish_name, calories: m.calories, protein: m.protein, carbs: m.carbs, fat: m.fat, water: m.water };
-}), goals, false)],
-['suggest-long-hero', platformGenericCardSpec_('🍽️ 下一餐吃什麼？', '無糖高纖豆漿 + 雙茶葉蛋',
-'🐼 蛋白質還差很多，這樣吃補得快又不爆卡，晚上也不會餓到睡不著喔',
-['1. 無糖高纖豆漿 + 雙茶葉蛋（320 大卡 / 28g 蛋白質）',
-'2. 雞胸肉沙拉加優格醬（450 大卡 / 42g 蛋白質）',
-'3. 高蛋白質水煮蛋白湯豆腐（380 大卡 / 35g 蛋白質）'], '', false)],
-['meal-confirm', platformMealCardSpec_(
-{ time: '12:30', dish_name: '超級無敵豪華海陸雙拼特製醬汁拌飯加溏心蛋', calories: 980, protein: 55, carbs: 90, fat: 38,
-panda_comment: '這一餐熱量比較高，晚上建議清淡一點，多喝水，蛋白質已經達標了' }, meals, goals, false)],
-['water', platformGenericCardSpec_('💧 已記錄補水', '+500ml', '今日累計喝水 1010ml', [], '', false)],
-['weight', platformGenericCardSpec_('⚖️ 體重紀錄', '65.2 公斤', '最新一筆',
-['· 2026-12-11：65.2 公斤', '· 2026-12-10：65.5 公斤', '· 2026-12-09：65.8 公斤'], '', false)],
-['weekly', platformGenericCardSpec_('📈 週報趨勢', '平均 1350 kcal', '近 7 天',
-['· 12/05 週六：1280 kcal / 95g / 💧1800ml（4 餐）', '· 12/06 週日：1420 kcal / 110g / 💧2000ml（5 餐）',
-'· 12/07 週一：1310 kcal / 102g / 💧1650ml（4 餐）', '· 12/08 週二：1490 kcal / 121g / 💧2275ml（5 餐）',
-'· 12/09 週三：1205 kcal / 88g / 💧1500ml（3 餐）', '· 12/10 週四：1388 kcal / 115g / 💧1900ml（4 餐）',
-'· 12/11 週五：1296 kcal / 48g / 💧510ml（5 餐）'], '', false)],
-['error', platformGenericCardSpec_('⚠️ 抱歉', '請再試一次', '',
-['暫時無法辨識這張照片，請換一張清楚一點的餐點照片再傳一次'], '', false)]
-];
-samples.forEach(function (s) {
-var blob = platformRenderCardPng_(s[1]);
-if (!blob) { console.log('SAMPLE FAILED ' + s[0]); return; }
-blob.setName('daily-diet-card-sample-' + s[0] + '.png');
-var file = DriveApp.createFile(blob);
-console.log('SAMPLE OK ' + s[0] + ' file=' + file.getName() + ' id=' + file.getId() +
-' sizeBytes=' + blob.getBytes().length);
-});
 }
 
 // ---------- 媒體上傳與卡片傳送 ----------
@@ -2886,7 +2874,7 @@ return notice_(isEn ? '🔍 Meal detail' : '🔍 餐點詳細', isEn ? 'No meal 
 isEn ? '🔍 No meal recorded today yet. Send a photo to log one! 🐼' : '🔍 今天還沒有餐點紀錄，傳照片記錄一餐吧！🐼');
 }
 var dLines = [
-'🔥 ' + (Number(target.calories) || 0) + ' kcal · 🍖 ' + (Number(target.protein) || 0) + 'g',
+'🔥 ' + (Number(target.calories) || 0) + ' kcal · 🍖 ' + (isEn ? 'Protein ' : '蛋白質 ') + (Number(target.protein) || 0) + 'g',
 '🍞 ' + (isEn ? 'Carbs ' : '碳水 ') + (Number(target.carbs) || 0) + 'g · ' + (isEn ? 'Fat ' : '脂肪 ') + (Number(target.fat) || 0) + 'g · 💧 ' + (Number(target.water) || 0) + 'ml'
 ];
 if (target.comment || target.panda_comment) dLines.push('🐼 ' + (target.panda_comment || target.comment));
