@@ -778,78 +778,75 @@ return y + 68 * u;
 * spec: {title, subtitle, hero, heroSub, bars:[{label,valueText,pct,color}],
 *        lines:[string], footer}
 * 版面（2026-12-11 Winnie 實測回饋：樣式陽春、文字太小又太密）：
-* 直式高卡（720x980 設計座標），大字、寬行距、列數少而疏，像 LINE Flex
-* 一眼可讀；手機寬度不用放大。設頁面尺寸失敗時自動壓縮比例退回橫式。
+* 大字、寬行距、列數少而疏，像 LINE Flex 一眼可讀，手機寬度不用放大。
 * 暫存簡報匯出後立即丟垃圾桶，不留 Drive 垃圾。
 */
 function platformRenderCardPng_(spec) {
 var pres = null;
 try {
 pres = SlidesApp.create('DailyDiet-card-temp');
-try { pres.setPageWidth(720); pres.setPageHeight(980); } catch (e) {}
 var slide = pres.getSlides()[0];
 var W = pres.getPageWidth();
 var H = pres.getPageHeight();
-var designH = Math.round(720 * H / W);
 var sx = W / 720;
-var sy = H / designH;
-var u = Math.max(0.42, Math.min(1, designH / 980)); // 直式=1，橫式自動縮
+var sy = H / 405;
 function X(v) { return v * sx; }
 function Y(v) { return v * sy; }
-function F(v) { return Math.max(13, Math.round(v * u * sx)); }
-
+// 設計基準 720x405（SlidesApp 無法改頁面尺寸）：大字、疏排、列數少。
+// 餐點列 25pt、行高 38；進度條標籤/數值 17pt；hero 48pt；標題 30pt。
 slide.getBackground().setSolidFill('#FFF3D6');
-cardRect_(slide, X(16), Y(16), X(688), Y(designH - 32), '#FFFFFF', '#FCD34D');
+cardRect_(slide, X(10), Y(10), X(700), Y(385), '#FFFFFF', '#FCD34D');
 // Header 黃色品牌帶
-var headerH = 92 * u;
-cardRect_(slide, X(16), Y(16), X(688), Y(headerH), '#FDE047');
-cardText_(slide, spec.title || 'Daily Diet', X(44), Y(16 + 26 * u), X(430), Y(56 * u), F(42), true, '#18181B');
-cardText_(slide, spec.subtitle || '🐼 熊貓教練', X(462), Y(16 + 38 * u), X(214), Y(36 * u), F(23), true, '#713F12', SlidesApp.ParagraphAlignment.END);
+cardRect_(slide, X(10), Y(10), X(700), Y(46), '#FDE047');
+cardText_(slide, spec.title || 'Daily Diet', X(32), Y(17), X(440), Y(36), 29, true, '#18181B');
+cardText_(slide, spec.subtitle || '🐼 熊貓教練', X(468), Y(26), X(220), Y(26), 17, true, '#713F12', SlidesApp.ParagraphAlignment.END);
 
-var y = 16 + headerH + 26 * u;
-// Hero 大字
+var bars = (spec.bars || []).slice(0, 4);
+var lines = spec.lines || [];
+var footerInHero = bars.length > 0 && lines.length > 0;
+
+// Hero（左欄大字）+ heroSub + footer highlight（有餐點列時放左欄省高度）
 if (spec.hero) {
-cardText_(slide, spec.hero, X(44), Y(y), X(632), Y(84 * u), F(66), true, '#18181B');
-y += 82 * u;
+cardText_(slide, spec.hero, X(32), Y(64), X(330), Y(54), 46, true, '#18181B');
 }
 if (spec.heroSub) {
-cardText_(slide, spec.heroSub, X(44), Y(y), X(632), Y(76 * u), F(27), false, '#52525B');
-y += (String(spec.heroSub).length > 26 ? 80 : 46) * u;
+cardText_(slide, spec.heroSub, X(32), Y(122), X(330), Y(58), 19, false, '#52525B');
+}
+if (footerInHero && spec.footer) {
+cardText_(slide, spec.footer, X(32), Y(184), X(340), Y(30), 22, true, '#B45309');
 }
 
-// 進度條（全寬，標籤左、數值右對齊）
-var bars = (spec.bars || []).slice(0, 4);
-if (bars.length > 0) {
-y += 10 * u;
+// 進度條（右欄全寬對齊：標籤左、數值右）
+var by = 66;
 for (var i = 0; i < bars.length; i++) {
-y = cardBar_(slide, X(44), Y(y), X(632), bars[i].label, bars[i].valueText, bars[i].pct, bars[i].color, u) / sy;
-}
-y += 6 * u;
+cardText_(slide, bars[i].label, X(386), Y(by), X(130), Y(24), 17, true, '#3F3F46');
+cardText_(slide, bars[i].valueText, X(486), Y(by), X(202), Y(24), 17, false, '#52525B', SlidesApp.ParagraphAlignment.END);
+cardRect_(slide, X(386), Y(by + 26), X(302), Y(12), '#E4E4E7');
+cardRect_(slide, X(386), Y(by + 26), X(Math.max(12, Math.round(302 * platformCardPct_(bars[i].pct, 1)))), Y(12), bars[i].color);
+by += 42;
 }
 
-// 內文行：逐列疏排，列數依剩餘高度自動截斷（寧少勿擠）
-var footerH = spec.footer ? 84 * u : 24 * u;
-var lines = spec.lines || [];
-if (lines.length > 0) {
-cardRect_(slide, X(44), Y(y), X(632), Y(3), '#FDE68A');
-y += 26 * u;
-var avail = designH - 16 - footerH - y - 10 * u;
-var rowH = 54 * u;
-var maxRows = Math.max(1, Math.floor(avail / rowH));
+// 內文列：逐列疏排（25pt / 行高 38），依剩餘高度截斷，寧少勿擠
+var bottomLimit = (!footerInHero && spec.footer) ? 348 : 388;
+var lineY = bars.length > 0 ? (bars.length <= 3 ? 202 : 238) : 188;
+if (lines.length > 0 && lineY < bottomLimit - 30) {
+cardRect_(slide, X(32), Y(lineY - 8), X(656), Y(3), '#FDE68A');
+var rowH = 36;
+var maxRows = Math.max(1, Math.floor((bottomLimit - lineY) / rowH));
 var shown = lines.slice(0, maxRows);
 if (lines.length > maxRows && maxRows > 1) {
 shown = lines.slice(0, maxRows - 1);
 shown.push('· …');
 }
 for (var j = 0; j < shown.length; j++) {
-cardText_(slide, shown[j], X(44), Y(y + j * rowH), X(632), Y(rowH), F(bars.length > 0 ? 28 : 30), false, '#27272A');
+cardText_(slide, shown[j], X(32), Y(lineY + j * rowH), X(656), Y(rowH), 24, false, '#27272A');
 }
 }
 
-// Footer 醒目highlight
-if (spec.footer) {
-cardRect_(slide, X(16), Y(designH - 16 - footerH), X(688), Y(footerH), '#FEF08A');
-cardText_(slide, spec.footer, X(44), Y(designH - 16 - footerH + 20 * u), X(632), Y(44 * u), F(31), true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
+// Footer band（無餐點列或無進度條時）
+if (spec.footer && !footerInHero) {
+cardRect_(slide, X(10), Y(352), X(700), Y(43), '#FEF08A');
+cardText_(slide, spec.footer, X(32), Y(361), X(656), Y(30), 24, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER);
 }
 
 pres.saveAndClose();
@@ -977,11 +974,11 @@ title: (isEn ? '📊 Daily Summary' : '📊 今日總結') + ' · ' + dateStr.sl
 subtitle: isEn ? '🐼 Panda Coach' : '🐼 熊貓教練',
 hero: totals.cal + ' / ' + targets.cal,
 heroSub: (isEn ? 'kcal today' : '今日大卡') + ' · ' +
-(isEn ? 'protein ' : '蛋白質 ') + totals.pro + ' / ' + targets.pro + 'g',
+(isEn ? 'protein ' : '蛋白質 ') + totals.pro + ' / ' + targets.pro + 'g\n' +
+(isEn ? 'carbs ' : '碳水 ') + totals.carb + 'g · ' + (isEn ? 'fat ' : '脂肪 ') + totals.fat + 'g',
 bars: [
 { label: isEn ? 'Calories' : '熱量', valueText: totals.cal + ' / ' + targets.cal + (isEn ? ' kcal' : ' 大卡'), pct: platformCardPct_(totals.cal, targets.cal), color: remain >= 0 ? '#16A34A' : '#E11D48' },
 { label: isEn ? 'Protein' : '蛋白質', valueText: totals.pro + ' / ' + targets.pro + 'g', pct: platformCardPct_(totals.pro, targets.pro), color: '#2563EB' },
-{ label: isEn ? 'Carbs / Fat' : '碳水 / 脂肪', valueText: totals.carb + 'g / ' + totals.fat + 'g', pct: platformCardPct_(totals.carb, targets.carb), color: '#F59E0B' },
 { label: isEn ? 'Water' : '喝水', valueText: totals.wat + ' / ' + targets.wat + 'ml', pct: platformCardPct_(totals.wat, targets.wat), color: '#0891B2' }
 ],
 lines: lines,
