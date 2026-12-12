@@ -27,7 +27,7 @@ function extractFunction(name) {
 let boxes = [];
 let shapes = [];
 const shapeStub = () => ({
-  getFill: () => ({ setSolidFill() {} }),
+  getFill: () => ({ setSolidFill() {}, setTransparent() {} }),
   getBorder: () => ({ getLineFill: () => ({ setSolidFill() {} }), setWeight() {}, setTransparent() {} }),
 });
 const slideStub = {
@@ -48,6 +48,7 @@ const slideStub = {
 const ctx = {
   console,
   PLATFORM_CARD_FONT: 'Noto Sans TC',
+  PLATFORM_CARD_HEAD_FONT: 'Zen Maru Gothic',
   SlidesApp: {
     ShapeType: { ROUND_RECTANGLE: 'ROUND_RECTANGLE', RECTANGLE: 'RECTANGLE' },
     ParagraphAlignment: { START: 'START', END: 'END', CENTER: 'CENTER' },
@@ -101,16 +102,18 @@ function renderAndCheck(name, spec) {
       }
     }
   }
-  // 滿版：header 色帶貼齊頂邊全寬；不得有浮在內側的圓角外框
-  const header = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 0 && sh.y === 0 && sh.w === 720);
-  if (!header) problems.push('header 非滿版色帶');
-  const insetFrame = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.w >= 690 && sh.h >= 370);
-  if (insetFrame) problems.push('仍有內側圓角外框');
-  // 右上 logo：字級 >=22、預留寬度、不與標題重疊（重疊已由上方檢查涵蓋）
-  const logo = boxes.find(b => /熊貓教練|Panda Coach/.test(b.text));
-  if (!logo) problems.push('找不到右上 logo');
-  else if (!(logo.size >= 22)) problems.push(`logo 字級太小: ${logo.size}`);
-  else if (logo.x + logo.w > 720 - 16) problems.push('logo 貼邊無預留');
+  // neo 卡面：白卡黑框 + 硬陰影 + 黃色 header 膠囊（網頁版/LINE 同設計語言）
+  const card = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.x === 16 && sh.y === 14 && sh.w === 684 && sh.h === 368);
+  if (!card) problems.push('缺少 neo 白卡外框');
+  const shadow = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.x === 24 && sh.y === 22);
+  if (!shadow) problems.push('缺少硬陰影');
+  const header = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.x === 36 && sh.y === 28 && sh.w === 648 && sh.h === 48);
+  if (!header) problems.push('header 非黃色膠囊');
+  // 右上字標：🐼 DAILY DIET、預留寬度、不與標題重疊
+  const logo = boxes.find(b => /DAILY DIET/.test(b.text));
+  if (!logo) problems.push('找不到右上字標');
+  else if (!(logo.size >= 18)) problems.push(`字標太小: ${logo.size}`);
+  else if (logo.x + logo.w > 720 - 36) problems.push('字標貼邊無預留');
   if (problems.length) {
     failed++;
     console.log(`  ❌ ${name}\n     ${problems.join('\n     ')}`);
@@ -245,8 +248,8 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
       { dish_name: '高蛋白質水煮蛋白湯豆腐', calories: 380, protein: 35, reason: '清淡好消化' },
     ],
   }, false);
-  const okBody = body.includes('今天蛋白質還差') && body.includes('1. 補蛋白又不爆卡') &&
-    body.includes('3. 清淡好消化') && !body.includes('下一餐吃什麼') &&
+  const okBody = body.includes('今天蛋白質還差') && body.includes('① 補蛋白又不爆卡') &&
+    body.includes('③ 清淡好消化') && !body.includes('下一餐吃什麼') &&
     !body.includes('320') && !body.includes('28g') && !body.includes('睡不著') && body.length <= 1024;
   console.log(okBody ? '  ✅ 建議 body 只補充說明、無重複' : `  ❌ 建議 body 異常: ${body}`);
   okBody ? passed++ : failed++;
@@ -277,7 +280,7 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   console.log(okOpts ? '  ✅ 建議長選項完整菜名換行、無 … 吃字、大卡/蛋白質保留' : `  ❌ 建議選項吃字: ${opts.map(b => b.text).join(' | ')}`);
   okOpts ? passed++ : failed++;
   const body = ctx.platformRecommendationCardBody_(longRec, false);
-  const okBody = body.length <= 300 && body.split('\n').length === 4 && /^2\./m.test(body);
+  const okBody = body.length <= 340 && body.includes('② ') && body.includes('👇');
   console.log(okBody ? `  ✅ 建議 body 精簡 ${body.length} 字、編號換行` : `  ❌ 建議 body 太長: ${body.length} ${body}`);
   okBody ? passed++ : failed++;
 }
