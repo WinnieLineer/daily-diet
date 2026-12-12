@@ -1107,10 +1107,10 @@ subtitle: (meal.time || '') + ' · 🐼 ' + (isEn ? 'Panda Coach' : '熊貓教�
 hero: platformCardTruncate_(meal.dish_name || (isEn ? 'Meal' : '美味餐點'), 22),
 heroSub: (Number(meal.calories) || 0) + (isEn ? ' kcal' : ' 大卡') +
 ' · ' + (isEn ? 'protein ' : '蛋白質 ') + (Number(meal.protein) || 0) + 'g',
-bars: [
-{ label: isEn ? 'Protein' : '蛋白質', valueText: (Number(meal.protein) || 0) + 'g', pct: platformCardPct_(meal.protein, targets.pro), color: '#2563EB' },
-{ label: isEn ? 'Carbs' : '碳水', valueText: (Number(meal.carbs) || 0) + 'g', pct: platformCardPct_(meal.carbs, targets.carb), color: '#F59E0B' },
-{ label: isEn ? 'Fat' : '脂肪', valueText: (Number(meal.fat) || 0) + 'g', pct: platformCardPct_(meal.fat, targets.fat), color: '#E11D48' },
+bars: [ // 四條一致用今日累計/目標（單餐數值左邊 heroSub 已有），避免誤讀
+{ label: isEn ? 'Protein' : '蛋白質', valueText: totals.pro + ' / ' + targets.pro + 'g', pct: platformCardPct_(totals.pro, targets.pro), color: '#2563EB' },
+{ label: isEn ? 'Carbs' : '碳水', valueText: totals.carb + ' / ' + targets.carb + 'g', pct: platformCardPct_(totals.carb, targets.carb), color: '#F59E0B' },
+{ label: isEn ? 'Fat' : '脂肪', valueText: totals.fat + ' / ' + targets.fat + 'g', pct: platformCardPct_(totals.fat, targets.fat), color: '#E11D48' },
 { label: isEn ? 'Today kcal' : '今日熱量', valueText: totals.cal + ' / ' + targets.cal, pct: platformCardPct_(totals.cal, targets.cal), color: '#16A34A' }
 ],
 lines: lines,
