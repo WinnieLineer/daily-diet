@@ -77,7 +77,7 @@ vm.createContext(ctx);
 for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_',
   'cardRect_', 'cardBand_', 'cardText_', 'platformRenderCardPng_',
-  'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_']) {
+  'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardBody_']) {
   vm.runInContext(extractFunction(fn), ctx);
 }
 
@@ -218,6 +218,66 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   const ok = t === '第一句話很完整。';
   console.log(ok ? '  ✅ 句子邊界截斷' : `  ❌ 句子截斷異常: ${t}`);
   ok ? passed++ : failed++;
+}
+
+
+// 建議卡去重（2026-12-12 Winnie）：長 coach 短評 + 3 選項須完整顯示；
+// WhatsApp body 只補充 analysis + reason，不重複標題/kcal/蛋白質/coach
+{
+  const longCoach = '蛋白質還差很多，這樣吃補得快又不爆卡，晚上也不會餓到睡不著，記得慢慢吃配溫水喔熊貓陪你一起加油完成今天的目標喔';
+  const spec = ctx.platformGenericCardSpec_('🍽️ 下一餐吃什麼？', '無糖高纖豆漿 + 雙茶葉蛋',
+    '🐼 ' + ctx.platformCardSentenceTruncate_(longCoach, 60),
+    ['1. 無糖高纖豆漿 + 雙茶葉蛋 · 320 大卡 / 28g',
+     '2. 雞胸肉沙拉加優格醬 · 450 大卡 / 42g',
+     '3. 高蛋白質水煮蛋白湯豆腐 · 380 大卡 / 35g'], '', false);
+  spec.footer = '';
+  const boxes = renderAndCheck('建議吃什麼（長 coach + 無 footer）', spec);
+  const opts = boxes.filter(b => /^[123]\./.test(b.text));
+  const okOpts = opts.length === 3 && !boxes.some(b => b.text.includes('還有'));
+  console.log(okOpts ? '  ✅ 長 coach 下 3 選項完整顯示' : `  ❌ 選項被擠掉: ${boxes.map(b => b.text).join(' | ')}`);
+  okOpts ? passed++ : failed++;
+  const body = ctx.platformRecommendationCardBody_({
+    analysis_summary: '今天蛋白質還差 82g，熱量還剩 600 大卡。',
+    coach_comment: longCoach,
+    options: [
+      { dish_name: '無糖高纖豆漿 + 雙茶葉蛋', calories: 320, protein: 28, reason: '補蛋白又不爆卡' },
+      { dish_name: '雞胸肉沙拉加優格醬', calories: 450, protein: 42, reason: '纖維夠、飽足感強' },
+      { dish_name: '高蛋白質水煮蛋白湯豆腐', calories: 380, protein: 35, reason: '清淡好消化' },
+    ],
+  }, false);
+  const okBody = body.includes('今天蛋白質還差') && body.includes('1. 補蛋白又不爆卡') &&
+    body.includes('3. 清淡好消化') && !body.includes('下一餐吃什麼') &&
+    !body.includes('320') && !body.includes('28g') && !body.includes('睡不著') && body.length <= 1024;
+  console.log(okBody ? '  ✅ 建議 body 只補充說明、無重複' : `  ❌ 建議 body 異常: ${body}`);
+  okBody ? passed++ : failed++;
+}
+
+// 2026-12-12 截圖：奶油雞肉蝴蝶麵換行重疊 + 建議長選項截斷
+{
+  const boxes = renderAndCheck('餐點確認（奶油雞肉蝴蝶麵截圖）', ctx.platformMealCardSpec_(
+    { ...meal('13:29', '奶油雞肉蝴蝶麵', 780, 28), carbs: 95, fat: 32,
+      panda_comment: '這碗奶油麵澱粉偏多且缺乏纖維，蛋白質也不夠喔！' },
+    [{ ...meal('13:29', '奶油雞肉蝴蝶麵', 780, 28), water: 1000 }], goals, false));
+  const ok = !boxes.some(b => b.text.includes('點下面按鈕'));
+  console.log(ok ? '  ✅ 餐點卡無卡內 footer、不與長菜名重疊' : '  ❌ 餐點卡仍有 footer');
+  ok ? passed++ : failed++;
+  const longRec = { analysis_summary: '早安呀！今天到目前為止除了水分補充得很棒之外，熱量跟營養素都還是滿滿的待機狀態唷！午餐我們可以好好享用一頓均衡又美味的一餐，幫身體注入滿滿的活力與元氣！',
+    options: [
+      { dish_name: '經典烤雞鮮蔬沙拉 + 茶葉蛋兩顆 + 無糖高纖豆漿', calories: 420, protein: 38, reason: '在超商就能迅速湊齊優質蛋白質與新鮮纖維，清爽無負擔又非常有飽足感，很適合溫柔開啟今天的第一餐唷！' },
+      { dish_name: '雞胸肉 Poke 碗（基底選生菜沙拉與藜麥飯各半，搭配毛豆、水煮蛋）', calories: 450, protein: 42, reason: '外食族的溫柔小確幸！豐富的彩虹蔬菜搭配高蛋白雞胸肉，不僅營養均衡，視覺和味覺也能被好好療癒呢。' },
+      { dish_name: '香煎嫩豆腐佐鯛魚片 + 清炒小白菜 + 溫泉蛋一顆', calories: 380, protein: 40, reason: '只要花少少時間簡單烹調，就能享受熱騰騰的鮮甜滋味！魚肉與豆腐提供超優質蛋白質，讓身體毫無負擔地吸收營養。' }] };
+  const lines = longRec.options.map((o, i) => `${i + 1}. ${ctx.platformCardFitText_(o.dish_name, 19)} · ${o.calories} 大卡 / ${o.protein}g`);
+  const spec = ctx.platformGenericCardSpec_('🍽️ 下一餐吃什麼？', '首選：' + ctx.platformCardFitText_(longRec.options[0].dish_name.split(/[+＋]/)[0], 11),
+    '🐼 中午這餐不用有壓力，跟著熊貓選輕鬆又健康的好食物', lines, '', false);
+  const rboxes = renderAndCheck('建議吃什麼（長選項截圖）', spec);
+  const opts = rboxes.filter(b => /^[123]\./.test(b.text));
+  const okOpts = opts.length === 3 && opts.every(b => /大卡 \/ \d+g/.test(b.text));
+  console.log(okOpts ? '  ✅ 建議長選項三列皆保留大卡/蛋白質' : `  ❌ 建議選項截斷: ${opts.map(b => b.text).join(' | ')}`);
+  okOpts ? passed++ : failed++;
+  const body = ctx.platformRecommendationCardBody_(longRec, false);
+  const okBody = body.length <= 300 && body.split('\n').length === 4 && /^2\./m.test(body);
+  console.log(okBody ? `  ✅ 建議 body 精簡 ${body.length} 字、編號換行` : `  ❌ 建議 body 太長: ${body.length} ${body}`);
+  okBody ? passed++ : failed++;
 }
 
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);

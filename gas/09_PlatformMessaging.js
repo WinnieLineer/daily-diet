@@ -783,7 +783,7 @@ function platformCardWrapLines_(s, widthPx, font) {
 var parts = String(s == null ? '' : s).split('\n');
 var total = 0;
 for (var i = 0; i < parts.length; i++) {
-total += Math.max(1, Math.ceil(platformCardTextUnits_(parts[i]) * font / widthPx));
+total += Math.max(1, Math.ceil(platformCardTextUnits_(parts[i]) * font * 1.12 / widthPx)); // 1.12 安全係數：Slides 實際字寬比估算寬，防換行重疊
 }
 return total;
 }
@@ -880,10 +880,10 @@ var heroH = 0;
 if (spec.hero) {
 var heroUnits = platformCardTextUnits_(spec.hero);
 var heroCap = heroW / 46;
-heroFont = heroUnits <= heroCap ? 46 : (heroUnits <= heroCap * 1.35 ? 36 : 30);
+heroFont = heroUnits <= heroCap * 0.82 ? 46 : (heroUnits <= heroCap * 1.15 ? 36 : 30);
 heroText = platformCardFitText_(spec.hero, heroW / heroFont * 2);
 var heroLines = Math.min(2, platformCardWrapLines_(heroText, heroW, heroFont));
-heroH = Math.ceil(heroLines * heroFont * 1.18);
+heroH = Math.ceil(heroLines * heroFont * 1.32);
 cardText_(slide, heroText, X(32), Y(heroY), X(heroW), Y(heroH), heroFont, true, '#18181B');
 }
 // heroSub：依換行/寬度估列數（最多 3 列），高度照列數預留
@@ -984,9 +984,6 @@ if (/https?:\/\//.test(full)) return full;
 if (spec && /^[A-Za-z0-9]{8}$/.test(String(spec.hero || ''))) return full;
 if (spec && /我的 ID|My ID/.test(String(spec.title || ''))) return full;
 var parts = [];
-if (spec && spec.title) parts.push(spec.title);
-var mid = [spec && spec.hero, spec && spec.heroSub].filter(Boolean).join(' · ');
-if (mid) parts.push(platformCardSentenceTruncate_(mid, 72));
 if (spec && spec.footer && !/點下面按鈕|Tap below/.test(spec.footer)) parts.push(spec.footer);
 parts.push('👇 點按鈕繼續');
 return parts.join('\n');
@@ -1117,7 +1114,7 @@ bars: [
 { label: isEn ? 'Today kcal' : '今日熱量', valueText: totals.cal + ' / ' + targets.cal, pct: platformCardPct_(totals.cal, targets.cal), color: '#16A34A' }
 ],
 lines: lines,
-footer: isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續'
+footer: '' // 按鈕已有提示，卡內 footer 易與長菜名換行重疊
 };
 }
 
@@ -1130,7 +1127,7 @@ hero: platformCardTruncate_(hero || '', 28),
 heroSub: platformCardSentenceTruncate_(heroSub || '', 120),
 bars: [],
 lines: (lines || []).map(function (l) { return platformCardSentenceTruncate_(l, 56); }).slice(0, 7),
-footer: footer || (isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續')
+footer: footer === undefined ? (isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續') : footer
 };
 }
 
@@ -1264,7 +1261,7 @@ if ((ctx.platform === 'whatsapp' || ctx.platform === 'messenger') && platformIma
 var blob = platformRenderCardPng_(spec);
 if (blob) {
 var res = ctx.platform === 'whatsapp'
-? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, platformShortCardBody_(spec, fallbackText), platformWhatsAppActions_(), props, ctx.tokens)
+? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, (opts && opts.bodyText) ? opts.bodyText : platformShortCardBody_(spec, fallbackText), platformWhatsAppActions_(), props, ctx.tokens)
 : sendMessengerCard_(ctx.userId.replace(/^FB:/, ''), blob, props, ctx.tokens);
 if (res && res.success) return res;
 console.warn('⚠️ [圖片卡片] ' + ctx.platform + ' 卡片傳送失敗，退回文字');
@@ -1278,11 +1275,17 @@ return sendPlatformTextWithActions(ctx, fallbackText, props);
 
 /** 餐點確認：圖片卡片 + 按鈕，失敗退回文字確認。 */
 function sendPlatformMealConfirm_(ctx, meal, todayLogs, goals, isEn, props) {
+var spec = platformMealCardSpec_(meal, todayLogs, goals, isEn);
+var totals = platformSumTotals_(todayLogs);
+var targets = platformCardTargets_(goals);
+var remain = targets.cal - totals.cal;
+var body = remain >= 0
+? (isEn ? '🎯 ' + remain + ' kcal left today' : '🎯 今天還可吃 ' + remain + ' 大卡')
+: (isEn ? '⚠️ ' + (-remain) + ' kcal over goal' : '⚠️ 已超出目標 ' + (-remain) + ' 大卡');
 return sendPlatformCardReply_(
-ctx,
-platformMealCardSpec_(meal, todayLogs, goals, isEn),
+ctx, spec,
 platformFormatMealConfirm_(meal, todayLogs, goals, isEn),
-props
+props, { bodyText: body + '\n👇 點按鈕繼續' }
 );
 }
 
@@ -1297,13 +1300,10 @@ text, isEn, props);
 }
 
 /** 通知型卡片（建議 / 喝水 / 體重 / 語言 / 閒聊 / 錯誤）：通用卡片 + 按鈕，失敗退回文字。 */
-function sendPlatformNoticeCard_(ctx, title, hero, heroSub, lines, fallbackText, isEn, props) {
-return sendPlatformCardReply_(
-ctx,
-platformGenericCardSpec_(title, hero, heroSub, lines, '', isEn),
-fallbackText,
-props
-);
+function sendPlatformNoticeCard_(ctx, title, hero, heroSub, lines, fallbackText, isEn, props, opts) {
+var spec = platformGenericCardSpec_(title, hero, heroSub, lines, '', isEn);
+if (opts && opts.footer !== undefined) spec.footer = opts.footer;
+return sendPlatformCardReply_(ctx, spec, fallbackText, props, opts);
 }
 
 /**
@@ -2063,6 +2063,26 @@ return title + '\n' + lines.join('\n');
 }
 
 /**
+* WhatsApp 建議卡下方文字（2026-12-12 Winnie：圖片與文字不要重複）：
+* 圖片已有一目瞭然的標題/首選/coach 短評/選項 kcal 蛋白質，
+* body 只補充 analysis_summary + 各選項 reason（編號對應圖片），
+* 不重複標題、kcal、蛋白質、coach_comment。卡片失敗時仍用
+* platformFormatRecommendation_ 全文 fallback。長度壓在 WhatsApp
+* interactive body 1024 字內，避免 caption 截斷顯示不完整。
+*/
+function platformRecommendationCardBody_(rec, isEn) {
+if (!rec || !Array.isArray(rec.options) || rec.options.length === 0) {
+return isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續';
+}
+var parts = [];
+if (rec.analysis_summary) parts.push(platformCardSentenceTruncate_(rec.analysis_summary, 70));
+rec.options.forEach(function (opt, i) {
+if (opt && opt.reason) parts.push((i + 1) + '. ' + platformCardSentenceTruncate_(opt.reason, 55));
+});
+if (!parts.length) return isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續';
+return parts.join('\n').slice(0, 300);
+}
+/**
 * 使用說明文字。標題只提使用者所在的平台（Messenger 用戶不該看到 WhatsApp，
 * 反之亦然），其餘指令內容兩邊相同。
 */
@@ -2583,12 +2603,15 @@ const persona = (typeof getUserPersona === 'function')? getUserPersona(userId, p
 const rec = getMealRecommendationWithAI(userId, todayLogs, goals, text, persona, userLang, props, geminiApiKey, userGistId, githubPat);
 trackSend_(sendPlatformNoticeCard_(ctx,
 isEn ? '🍽️ What to eat next?' : '🍽️ 下一餐吃什麼？',
-(rec && rec.options && rec.options[0]) ? rec.options[0].dish_name : (isEn ? 'Recommendation' : '推薦'),
-rec && rec.coach_comment ? '🐼 ' + rec.coach_comment : '',
+(rec && rec.options && rec.options[0]) ? (isEn ? 'Top pick' : '首選') + '：' + platformCardFitText_(String(rec.options[0].dish_name || '').split(/[+＋]/)[0], 11) : (isEn ? 'Recommendation' : '推薦'),
+// coach 短評只放圖片且縮短，避免 heroSub 太長擠掉選項列造成顯示不完整
+rec && rec.coach_comment ? '🐼 ' + platformCardSentenceTruncate_(rec.coach_comment, 60) : '',
 (rec && rec.options ? rec.options : []).map(function (opt, i) {
-return (i + 1) + '. ' + (opt.dish_name || '') + '（' + (Number(opt.calories) || 0) + ' 大卡 / ' + (Number(opt.protein) || 0) + 'g 蛋白質）';
+return (i + 1) + '. ' + platformCardFitText_(opt.dish_name || '', 19) + ' · ' + (Number(opt.calories) || 0) + (isEn ? ' kcal / ' : ' 大卡 / ') + (Number(opt.protein) || 0) + 'g';
 }),
-platformFormatRecommendation_(rec, isEn), isEn, props));
+platformFormatRecommendation_(rec, isEn), isEn, props,
+// 圖片放必要資訊、文字只補充說明；footer 拿掉騰出選項列空間（按鈕已有提示）
+{ bodyText: platformRecommendationCardBody_(rec, isEn), footer: '' }));
 return cmdDone_();
 }
 
