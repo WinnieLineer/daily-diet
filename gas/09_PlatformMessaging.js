@@ -874,14 +874,20 @@ var footerInHero = bars.length > 0 && lines.length > 0;
 // Hero（左欄大字）：依寬度縮字級，最多 2 列，超出截寬
 var heroY = 64;
 var heroW = (spec.bars && spec.bars.length > 0) ? 330 : 656;
-var heroFont = 46;
+var heroFont = spec.heroFont || 46;
 var heroText = '';
 var heroH = 0;
 if (spec.hero) {
 var heroUnits = platformCardTextUnits_(spec.hero);
+if (spec.fullLines) {
+// 完整顯示不吃字：字級縮到 2 列內放得下，不用 … 截斷
+heroFont = Math.max(24, Math.min(heroFont, Math.floor(heroW * 2 / (heroUnits * 1.12))));
+heroText = String(spec.hero);
+} else {
 var heroCap = heroW / 46;
 heroFont = heroUnits <= heroCap * 0.82 ? 46 : (heroUnits <= heroCap * 1.15 ? 36 : 30);
 heroText = platformCardFitText_(spec.hero, heroW / heroFont * 2);
+}
 var heroLines = Math.min(2, platformCardWrapLines_(heroText, heroW, heroFont));
 heroH = Math.ceil(heroLines * heroFont * 1.32);
 cardText_(slide, heroText, X(32), Y(heroY), X(heroW), Y(heroH), heroFont, true, '#18181B');
@@ -891,15 +897,16 @@ var heroSubY = heroY + heroH + 4;
 var heroSubH = 0;
 if (spec.heroSub) {
 var subMaxLines = heroW > 330 ? 4 : 3;
-var subLines = Math.min(subMaxLines, platformCardWrapLines_(spec.heroSub, heroW, 19));
+var subFont = spec.heroSubFont || 19;
+var subLines = Math.min(subMaxLines, platformCardWrapLines_(spec.heroSub, heroW, subFont));
 var subText = String(spec.heroSub).split('\n').slice(0, subMaxLines).join('\n');
-if (platformCardWrapLines_(subText, heroW, 19) > subMaxLines) {
+if (platformCardWrapLines_(subText, heroW, subFont) > subMaxLines) {
 subText = platformCardSentenceTruncate_(subText.replace(/\n/g, ' '),
-Math.floor(heroW / 19 * subMaxLines));
-subLines = Math.min(subMaxLines, platformCardWrapLines_(subText, heroW, 19));
+Math.floor(heroW / subFont * subMaxLines));
+subLines = Math.min(subMaxLines, platformCardWrapLines_(subText, heroW, subFont));
 }
-heroSubH = subLines * 25;
-cardText_(slide, subText, X(32), Y(heroSubY), X(heroW), Y(heroSubH), 19, false, '#52525B');
+heroSubH = subLines * Math.round(subFont * 1.32);
+cardText_(slide, subText, X(32), Y(heroSubY), X(heroW), Y(heroSubH), subFont, false, '#52525B');
 }
 var leftEnd = heroSubY + heroSubH;
 // footer highlight（還可吃）：左欄獨立一列，自己的預留高度，不與餐點列重疊
@@ -927,26 +934,37 @@ var dividerY = Math.max(leftEnd, barsEnd) + 8;
 var lineY = dividerY + 8;
 if (lines.length > 0 && lineY < bottomLimit - 30) {
 cardRect_(slide, X(32), Y(dividerY), X(656), Y(3), '#FDE68A');
-// 內文列可換行（最多 2 列/項，高度照實際列數預留），長評語不再被截成「…」
-var rowH = 33;
+// 內文列可換行（高度照實際列數預留）。fullLines（建議選項）：完整菜名
+// 換行顯示、絕不用 … 吃字；放不下就縮字級（下限 16）而非截斷/擠掉選項。
+var lineFont = spec.lineFont || 23;
+var maxLineRows = spec.fullLines ? 3 : 2;
+function lineRows_(f) {
+var t = 0;
+for (var q = 0; q < lines.length; q++) t += Math.min(maxLineRows, platformCardWrapLines_(lines[q], 656, f));
+return t;
+}
+if (spec.fullLines) {
+while (lineFont > 16 && lineY + lineRows_(lineFont) * Math.round(lineFont * 1.45) > bottomLimit) lineFont--;
+}
+var rowH = Math.round(lineFont * 1.45);
 var availRows = Math.max(1, Math.floor((bottomLimit - lineY) / rowH));
 var shown = [];
 var usedRows = 0;
 for (var li = 0; li < lines.length; li++) {
-var need = Math.min(2, platformCardWrapLines_(lines[li], 656, 23));
-var reserve = (li < lines.length - 1) ? 1 : 0; // 留一列給「…還有 N 項」
+var need = Math.min(maxLineRows, platformCardWrapLines_(lines[li], 656, lineFont));
+var reserve = (li < lines.length - 1 && !spec.fullLines) ? 1 : 0; // 留一列給「…還有 N 項」
 if (usedRows + need + reserve > availRows && shown.length > 0) break;
 if (usedRows + need > availRows) break;
-shown.push({ text: platformCardSentenceTruncate_(lines[li], 56), rows: need });
+shown.push({ text: spec.fullLines ? String(lines[li]) : platformCardSentenceTruncate_(lines[li], 56), rows: need });
 usedRows += need;
 }
 var curY = lineY;
 for (var j = 0; j < shown.length; j++) {
-cardText_(slide, shown[j].text, X(32), Y(curY), X(656), Y(shown[j].rows * rowH), 23, false, '#27272A');
+cardText_(slide, shown[j].text, X(32), Y(curY), X(656), Y(shown[j].rows * rowH), lineFont, false, '#27272A');
 curY += shown[j].rows * rowH;
 }
 if (shown.length < lines.length) {
-cardText_(slide, '…還有 ' + (lines.length - shown.length) + ' 項', X(32), Y(curY), X(656), Y(rowH), 23, false, '#27272A');
+cardText_(slide, '…還有 ' + (lines.length - shown.length) + ' 項', X(32), Y(curY), X(656), Y(rowH), lineFont, false, '#27272A');
 }
 }
 
@@ -1128,6 +1146,32 @@ heroSub: platformCardSentenceTruncate_(heroSub || '', 120),
 bars: [],
 lines: (lines || []).map(function (l) { return platformCardSentenceTruncate_(l, 56); }).slice(0, 7),
 footer: footer === undefined ? (isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續') : footer
+};
+}
+
+/**
+* 建議卡規格（2026-12-12 Winnie：選項菜名不得 … 吃字）：
+* 完整菜名換行顯示（fullLines），大卡/蛋白質接在菜名後；hero/heroSub
+* 縮小騰高度，極長菜名由渲染端自動縮字級，永不截斷。
+*/
+function platformRecommendationCardSpec_(rec, isEn) {
+var options = (rec && rec.options) ? rec.options : [];
+var first = options[0] ? String(options[0].dish_name || '').split(/[+＋]/)[0].trim() : '';
+return {
+title: isEn ? '🍽️ What to eat next?' : '🍽️ 下一餐吃什麼？',
+subtitle: isEn ? '🐼 Panda Coach' : '🐼 熊貓教練',
+hero: first ? (isEn ? 'Top pick: ' : '首選：') + first : (isEn ? 'Recommendation' : '推薦'),
+heroSub: rec && rec.coach_comment ? '🐼 ' + platformCardSentenceTruncate_(rec.coach_comment, 60) : '',
+bars: [],
+lines: options.map(function (opt, i) {
+return (i + 1) + '. ' + String(opt.dish_name || '') + ' · ' +
+(Number(opt.calories) || 0) + (isEn ? ' kcal / ' : ' 大卡 / ') + (Number(opt.protein) || 0) + 'g';
+}),
+footer: '',
+fullLines: true,
+heroFont: 34,
+heroSubFont: 17,
+lineFont: 21
 };
 }
 
@@ -2601,17 +2645,10 @@ const todayLogs = cachedTodayLogs_(getTodayDateString());
 const goals = cachedGoals_();
 const persona = (typeof getUserPersona === 'function')? getUserPersona(userId, props, userGistId, githubPat): 'tsundere';
 const rec = getMealRecommendationWithAI(userId, todayLogs, goals, text, persona, userLang, props, geminiApiKey, userGistId, githubPat);
-trackSend_(sendPlatformNoticeCard_(ctx,
-isEn ? '🍽️ What to eat next?' : '🍽️ 下一餐吃什麼？',
-(rec && rec.options && rec.options[0]) ? (isEn ? 'Top pick' : '首選') + '：' + platformCardFitText_(String(rec.options[0].dish_name || '').split(/[+＋]/)[0], 11) : (isEn ? 'Recommendation' : '推薦'),
-// coach 短評只放圖片且縮短，避免 heroSub 太長擠掉選項列造成顯示不完整
-rec && rec.coach_comment ? '🐼 ' + platformCardSentenceTruncate_(rec.coach_comment, 60) : '',
-(rec && rec.options ? rec.options : []).map(function (opt, i) {
-return (i + 1) + '. ' + platformCardFitText_(opt.dish_name || '', 19) + ' · ' + (Number(opt.calories) || 0) + (isEn ? ' kcal / ' : ' 大卡 / ') + (Number(opt.protein) || 0) + 'g';
-}),
-platformFormatRecommendation_(rec, isEn), isEn, props,
-// 圖片放必要資訊、文字只補充說明；footer 拿掉騰出選項列空間（按鈕已有提示）
-{ bodyText: platformRecommendationCardBody_(rec, isEn), footer: '' }));
+trackSend_(sendPlatformCardReply_(ctx, platformRecommendationCardSpec_(rec, isEn),
+platformFormatRecommendation_(rec, isEn), props,
+// 圖片放完整選項、文字只補充說明
+{ bodyText: platformRecommendationCardBody_(rec, isEn) }));
 return cmdDone_();
 }
 

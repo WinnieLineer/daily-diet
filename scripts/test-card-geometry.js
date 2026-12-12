@@ -77,7 +77,7 @@ vm.createContext(ctx);
 for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_',
   'cardRect_', 'cardBand_', 'cardText_', 'platformRenderCardPng_',
-  'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardBody_']) {
+  'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardBody_', 'platformRecommendationCardSpec_']) {
   vm.runInContext(extractFunction(fn), ctx);
 }
 
@@ -266,18 +266,33 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
       { dish_name: '經典烤雞鮮蔬沙拉 + 茶葉蛋兩顆 + 無糖高纖豆漿', calories: 420, protein: 38, reason: '在超商就能迅速湊齊優質蛋白質與新鮮纖維，清爽無負擔又非常有飽足感，很適合溫柔開啟今天的第一餐唷！' },
       { dish_name: '雞胸肉 Poke 碗（基底選生菜沙拉與藜麥飯各半，搭配毛豆、水煮蛋）', calories: 450, protein: 42, reason: '外食族的溫柔小確幸！豐富的彩虹蔬菜搭配高蛋白雞胸肉，不僅營養均衡，視覺和味覺也能被好好療癒呢。' },
       { dish_name: '香煎嫩豆腐佐鯛魚片 + 清炒小白菜 + 溫泉蛋一顆', calories: 380, protein: 40, reason: '只要花少少時間簡單烹調，就能享受熱騰騰的鮮甜滋味！魚肉與豆腐提供超優質蛋白質，讓身體毫無負擔地吸收營養。' }] };
-  const lines = longRec.options.map((o, i) => `${i + 1}. ${ctx.platformCardFitText_(o.dish_name, 19)} · ${o.calories} 大卡 / ${o.protein}g`);
-  const spec = ctx.platformGenericCardSpec_('🍽️ 下一餐吃什麼？', '首選：' + ctx.platformCardFitText_(longRec.options[0].dish_name.split(/[+＋]/)[0], 11),
-    '🐼 中午這餐不用有壓力，跟著熊貓選輕鬆又健康的好食物', lines, '', false);
+  const spec = ctx.platformRecommendationCardSpec_({ ...longRec,
+    coach_comment: '嗨～我是熊貓！看到你今天乖乖喝水真的超棒的～中午這餐我們不用有壓力，跟著熊貓選輕鬆又健康的好食物' }, false);
   const rboxes = renderAndCheck('建議吃什麼（長選項截圖）', spec);
   const opts = rboxes.filter(b => /^[123]\./.test(b.text));
-  const okOpts = opts.length === 3 && opts.every(b => /大卡 \/ \d+g/.test(b.text));
-  console.log(okOpts ? '  ✅ 建議長選項三列皆保留大卡/蛋白質' : `  ❌ 建議選項截斷: ${opts.map(b => b.text).join(' | ')}`);
+  const okOpts = opts.length === 3 && opts.every(b => /大卡 \/ \d+g/.test(b.text)) &&
+    !opts.some(b => b.text.includes('…')) &&
+    opts[0].text.includes('無糖高纖豆漿') && opts[1].text.includes('藜麥飯各半') &&
+    opts[1].text.includes('水煮蛋') && opts[2].text.includes('溫泉蛋一顆');
+  console.log(okOpts ? '  ✅ 建議長選項完整菜名換行、無 … 吃字、大卡/蛋白質保留' : `  ❌ 建議選項吃字: ${opts.map(b => b.text).join(' | ')}`);
   okOpts ? passed++ : failed++;
   const body = ctx.platformRecommendationCardBody_(longRec, false);
   const okBody = body.length <= 300 && body.split('\n').length === 4 && /^2\./m.test(body);
   console.log(okBody ? `  ✅ 建議 body 精簡 ${body.length} 字、編號換行` : `  ❌ 建議 body 太長: ${body.length} ${body}`);
   okBody ? passed++ : failed++;
+}
+
+// 極長菜名：縮字級完整顯示，仍不得 …
+{
+  const rec = { coach_comment: '慢慢選', options: [1,2,3].map(i => ({
+    dish_name: `超級豪華特製高蛋白低碳水均衡營養餐第${i}號含雞胸肉茶葉蛋無糖豆漿燙青菜地瓜與堅果組合`,
+    calories: 500, protein: 45 })) };
+  const boxes = renderAndCheck('建議吃什麼（極長菜名）', ctx.platformRecommendationCardSpec_(rec, false));
+  const opts = boxes.filter(b => /^[123]\./.test(b.text));
+  const ok = opts.length === 3 && !opts.some(b => b.text.includes('…')) &&
+    opts.every(b => b.text.includes('堅果組合') && b.text.includes('500 大卡 / 45g'));
+  console.log(ok ? '  ✅ 極長菜名縮字級完整顯示、無 …' : `  ❌ 極長菜名異常: ${opts.map(b => b.text).join(' | ')}`);
+  ok ? passed++ : failed++;
 }
 
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);
