@@ -3420,6 +3420,45 @@ return !!(errRes && errRes.success);
 * 其他 object 一律忽略（回傳 false，讓 doPost 繼續走 LINE / Web API 流程）。
 * @returns {boolean} true 表示這是 Meta 平台事件且已處理（doPost 應直接回 {status:'ok'}）
 */
+/**
+* 「正在輸入」動畫：收到訊息立即送出，讓用戶知道機器人有收到、正在處理。
+* WhatsApp：messages API 以 status=read + typing_indicator 標已讀並顯示輸入中
+* （需帶原訊息 wamid；動畫約 25 秒或直到回覆送出）。
+* Messenger：sender_action typing_on（另送 mark_seen 標已讀）。
+* 單次呼叫不重試、失敗只記 console，絕不影響主流程回覆。
+*/
+function platformSendTyping_(ctx, props) {
+try {
+if (!ctx || !ctx.userId) return;
+if (!props) props = PropertiesService.getScriptProperties();
+var tokens = ctx.tokens || platformTokens_(props);
+function post(url, token, payload) {
+try {
+UrlFetchApp.fetch(url, {
+method: 'post', contentType: 'application/json',
+headers: { Authorization: 'Bearer ' + token },
+payload: JSON.stringify(payload), muteHttpExceptions: true
+});
+} catch (e) { console.warn('⚠️ [typing] 送出失敗（不影響回覆）:', e); }
+}
+if (ctx.platform === 'whatsapp' && ctx.rawId && tokens.whatsapp && tokens.whatsappPhoneId) {
+post(PLATFORM_GRAPH_BASE_URL + '/' + encodeURIComponent(tokens.whatsappPhoneId) + '/messages',
+tokens.whatsapp, {
+messaging_product: 'whatsapp', status: 'read',
+message_id: String(ctx.rawId), typing_indicator: { type: 'text' }
+});
+} else if (ctx.platform === 'messenger' && tokens.messenger) {
+var psid = ctx.userId.replace(/^FB:/, '');
+post(PLATFORM_GRAPH_BASE_URL + '/me/messages', tokens.messenger,
+{ recipient: { id: psid }, sender_action: 'mark_seen' });
+post(PLATFORM_GRAPH_BASE_URL + '/me/messages', tokens.messenger,
+{ recipient: { id: psid }, sender_action: 'typing_on' });
+}
+} catch (err) {
+console.warn('⚠️ [typing] 異常（不影響回覆）:', err);
+}
+}
+
 function handlePlatformEvents(data, props, geminiApiKey, githubPat) {
 if (!data ||!data.object) return false;
 if (!props) props = PropertiesService.getScriptProperties();
@@ -3452,6 +3491,8 @@ return;
 }
 // 沒有任何內容的事件（例如只有已讀回條）直接跳過
 if (!ctx.text &&!ctx.imageBase64 &&!ctx.audioBase64) return;
+// 立即顯示「正在輸入」+ 已讀，讓用戶知道有收到（失敗不影響回覆）
+platformSendTyping_(ctx, props);
 // handlePlatformMessage 回傳是否真的把回覆送達；只有送達才標記已處理。
 // 傳送失敗、AI 失敗、Gist 失敗一律不標記，Meta 重試時才能再跑一次，
 // 而不是被去重快取吞掉（舊行為：無論成功失敗都標記）。
