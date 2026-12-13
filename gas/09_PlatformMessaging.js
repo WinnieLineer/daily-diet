@@ -316,6 +316,19 @@ function platformNotifyAdmin_(props, text) {
 }
 
 /** 管理員診斷端點用的傳送健康摘要（不含任何 token / secret 值，只有是否已設定）。 */
+/** 最後一次平台訊息處理的階段麵包屑（Cache，診斷用；不含訊息內容/token）。 */
+function platformRunBreadcrumb_(ctx, stage, extra) {
+  try {
+    CacheService.getScriptCache().put('PLATFORM_LAST_RUN', JSON.stringify({
+      time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'),
+      platform: (ctx && ctx.platform) || '',
+      stage: stage,
+      elapsedMs: (ctx && ctx.startedAtMs) ? (Date.now() - ctx.startedAtMs) : null,
+      extra: String(extra || '').slice(0, 200)
+    }), 3600);
+  } catch (e) {}
+}
+
 function platformGetSendHealth_(props) {
   if (!props) props = PropertiesService.getScriptProperties();
   var health = {
@@ -326,7 +339,8 @@ function platformGetSendHealth_(props) {
       whatsapp: !!(props.getProperty('WHATSAPP_TOKEN') || '') && !!(props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '')
     },
     hourFailures: 0,
-    lastFailure: null
+    lastFailure: null,
+    lastRun: null
   };
   try {
     var cache = CacheService.getScriptCache();
@@ -334,6 +348,8 @@ function platformGetSendHealth_(props) {
     health.hourFailures = Number(cache.get('PLATFORM_FAIL_HOUR_' + hourKey) || 0);
     var lastRaw = cache.get('PLATFORM_LAST_FAIL');
     if (lastRaw) { try { health.lastFailure = JSON.parse(lastRaw); } catch (e) {} }
+    var runRaw = cache.get('PLATFORM_LAST_RUN');
+    if (runRaw) { try { health.lastRun = JSON.parse(runRaw); } catch (e) {} }
   } catch (e) {}
   return health;
 }
@@ -530,6 +546,54 @@ function platformWhatsAppActions_() {
 return platformMainActions_().slice(0, 3);
 }
 
+/** 去掉倍數前綴/後綴，取得餐點原名（倍數指令定位用）。 */
+function platformCleanBaseName_(meal) {
+var raw = String((meal && (meal.baseDishName || meal.dish_name)) || '');
+return raw.replace(/^[0-9]+(?:\.[0-9]+)?(?:倍的|x\s*)/i, '').replace(/\s*\(.*倍.*份量\)/g, '').trim();
+}
+
+/**
+* 餐點份量倍數選項（2026-12-13 Winnie：meal 卡回覆也要有倍數調整，像 LINE 一樣）。
+* id/payload 一律是可直接執行的指令「改 <原名> <m>倍」，由倍數調整 handler 更新該餐並回新卡。
+* 原名過長時截短（Telegram callback_data 上限 64 bytes；截短前綴仍可定位餐點）。
+*/
+function platformPortionActions_(meal, isEn) {
+var base = platformCleanBaseName_(meal);
+var baseForPayload = base;
+while (baseForPayload.length > 4 &&
+unescape(encodeURIComponent('改 ' + baseForPayload + ' 0.5倍')).length > 58) {
+baseForPayload = baseForPayload.slice(0, -1);
+}
+var mults = [0.5, 1, 1.5, 2, 3];
+var actions = mults.map(function (m) {
+return {
+id: '改 ' + baseForPayload + ' ' + m + '倍',
+title: isEn ? ('x' + m) : (m + ' 倍'),
+payload: '改 ' + baseForPayload + ' ' + m + '倍',
+mult: m
+};
+});
+actions.push({
+id: '自訂倍數 ' + baseForPayload,
+title: isEn ? '✏️ Custom x' : '✏️ 自訂倍數',
+payload: '自訂倍數 ' + baseForPayload,
+mult: null
+});
+actions.push({
+id: '改熱量 ' + baseForPayload,
+title: isEn ? '✏️ Edit kcal' : '✏️ 改熱量',
+payload: '改熱量 ' + baseForPayload,
+mult: null
+});
+actions.push({
+id: '改蛋白質 ' + baseForPayload,
+title: isEn ? '✏️ Edit protein' : '✏️ 改蛋白質',
+payload: '改蛋白質 ' + baseForPayload,
+mult: null
+});
+return actions;
+}
+
 /**
 * Messenger 通用範本輪播卡片（generic template）。
 * 元素上限 10 個、標題上限 80 字、副標題上限 80 字、每卡按鈕上限 3 個。
@@ -634,18 +698,19 @@ return sendWhatsAppText(phone, '👇 點按鈕繼續：', props, list, tokens);
 * 成功後再補一則按鈕訊息（互動訊息內文上限 1024 字，不可截斷長文）。
 * 內文的純文字本體不變，只附加可點按的動作。
 */
-function sendPlatformTextWithActions(ctx, text, props) {
+function sendPlatformTextWithActions(ctx, text, props, actions) {
 if (!ctx || !ctx.userId) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少 ctx.userId' };
 if (ctx.platform === 'messenger') {
-return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, platformMainActions_(), ctx.tokens);
+return sendMessengerText(ctx.userId.replace(/^FB:/, ''), text, props, actions || platformMainActions_(), ctx.tokens);
 }
 if (ctx.platform === 'whatsapp') {
 const phone = ctx.userId.replace(/^WA:/, '');
-const res = sendWhatsAppText(phone, text, props, platformWhatsAppActions_(), ctx.tokens);
+const waButtons = (actions && actions.length > 0 && actions.length <= 3) ? actions : platformWhatsAppActions_();
+const res = sendWhatsAppText(phone, text, props, waButtons, ctx.tokens);
 if (res && res.success && String(text || '').length > 1024) {
 // 補發按鈕訊息的結果要留下來：主文成功但按鈕補發失敗時，使用者會看到
 // 沒有按鈕的長文；呼叫端可由 followUpOk 判斷，不再直接丟棄回傳值。
-const followUp = sendWhatsAppButtonsFollowUp_(phone, props, platformWhatsAppActions_(), ctx.tokens);
+const followUp = sendWhatsAppButtonsFollowUp_(phone, props, waButtons, ctx.tokens);
 res.followUpOk = !!(followUp && followUp.success);
 if (!res.followUpOk) console.warn('⚠️ [WhatsApp] 按鈕補發訊息失敗，主文已送出，使用者看不到按鈕');
 }
@@ -653,7 +718,7 @@ return res;
 }
 // Telegram：掛 inline keyboard 主選單（10_TelegramMessaging.js）
 if (ctx.platform === 'telegram') {
-return sendTelegramText(ctx.userId.replace(/^TG:/, ''), text, props, true);
+return sendTelegramText(ctx.userId.replace(/^TG:/, ''), text, props, actions || true);
 }
 return sendPlatformText(ctx, text, props);
 }
@@ -705,7 +770,7 @@ return elements;
 // 緊急停用：Script Properties 設 PLATFORM_IMAGE_CARDS=off（不用重新部署）。
 
 var PLATFORM_CARD_COVER_URL = 'https://winnie-lin.space/daily-diet/cover-photo.jpg';
-var PLATFORM_CARD_FONT = 'Noto Sans TC';
+var PLATFORM_CARD_FONT = 'Zen Maru Gothic'; // 與網頁版 fontFamily sans 一致（LINE 粉彩色票保留）
 var PLATFORM_CARD_HEAD_FONT = 'Zen Maru Gothic'; // 網頁版/LINE 同款圓體標題字
 
 function platformImageCardsEnabled_(props) {
@@ -805,6 +870,28 @@ return shape;
 }
 
 /** 滿版色帶：直角矩形貼齊圖片邊緣（2026-12-11 Winnie：邊框圓弧與圖片不符，改滿版）。 */
+/**
+* 固定圓角半徑面板（2026-12-13 Winnie：邊框出界、不夠精緻）：
+* Slides ROUND_RECTANGLE 的圓角半徑隨形狀高度放大（卡高 368 → 半徑約 60），
+* 四角曲線遠離圖片邊緣、陰影在右下堆成厚黑塊，看起來像出界。
+* 改用矩形 + 四角圓形拼出半徑固定（r）的面板，邊框/陰影都完整留在畫布內。
+*/
+function cardPanel_(slide, x, y, w, h, r, fill) {
+var parts = [
+[SlidesApp.ShapeType.RECTANGLE, x + r, y, w - 2 * r, h],
+[SlidesApp.ShapeType.RECTANGLE, x, y + r, w, h - 2 * r],
+[SlidesApp.ShapeType.OVAL, x, y, 2 * r, 2 * r],
+[SlidesApp.ShapeType.OVAL, x + w - 2 * r, y, 2 * r, 2 * r],
+[SlidesApp.ShapeType.OVAL, x, y + h - 2 * r, 2 * r, 2 * r],
+[SlidesApp.ShapeType.OVAL, x + w - 2 * r, y + h - 2 * r, 2 * r, 2 * r]
+];
+for (var i = 0; i < parts.length; i++) {
+var shape = slide.insertShape(parts[i][0], parts[i][1], parts[i][2], parts[i][3], parts[i][4]);
+shape.getFill().setSolidFill(fill);
+shape.getBorder().setTransparent();
+}
+}
+
 function cardBand_(slide, x, y, w, h, fill) {
 var shape = slide.insertShape(SlidesApp.ShapeType.RECTANGLE, x, y, w, h);
 shape.getFill().setSolidFill(fill);
@@ -862,21 +949,23 @@ function Y(v) { return v * sy; }
 // 黃色 #FDE047 標題膠囊、粉彩列（LINE Flex 同色票）、黑框進度條、
 // 圓體標題字 Zen Maru Gothic、右上 🐼 DAILY DIET 字標。
 slide.getBackground().setSolidFill('#FFFDF5');
-cardRect_(slide, X(24), Y(22), X(684), Y(368), '#000000'); // 硬陰影
-cardRect_(slide, X(16), Y(14), X(684), Y(368), '#FFFFFF', '#000000', 3.5);
-// Header 黃色膠囊（黑框），標題左、字標右，預留寬度不重疊
-cardRect_(slide, X(36), Y(28), X(648), Y(48), '#FDE047', '#000000', 2.5);
-cardText_(slide, platformCardFitText_(spec.title || 'Daily Diet', 360 / 26), X(56), Y(37), X(360), Y(36), 26, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
-cardText_(slide, platformCardFitText_(spec.subtitle || '🐼 DAILY DIET', 236 / 19), X(428), Y(41), X(236), Y(30), 19, true, '#000000', SlidesApp.ParagraphAlignment.END, PLATFORM_CARD_HEAD_FONT);
+cardPanel_(slide, X(39), Y(25), X(646), Y(356), X(32), '#000000'); // 硬陰影 shadow-neo（偏移 5，完整在畫布內）
+cardPanel_(slide, X(34), Y(20), X(646), Y(356), X(32), '#000000'); // 黑框外緣 border-4
+cardPanel_(slide, X(38), Y(24), X(638), Y(348), X(28), '#FFFFFF'); // 白卡面（框厚 4、圓角 32）
+// Header 黃色膠囊（黑框、rounded-2xl 半徑 16），標題左、字標右，預留寬度不重疊
+cardPanel_(slide, X(52), Y(32), X(610), Y(50), X(18), '#000000');
+cardPanel_(slide, X(54), Y(34), X(606), Y(46), X(16), '#FDE047');
+cardText_(slide, platformCardFitText_(spec.title || 'Daily Diet', 330 / 26), X(72), Y(43), X(330), Y(36), 26, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
+cardText_(slide, platformCardFitText_(spec.subtitle || '🐼 DAILY DIET', 228 / 19), X(412), Y(47), X(228), Y(30), 19, true, '#000000', SlidesApp.ParagraphAlignment.END, PLATFORM_CARD_HEAD_FONT);
 
 var bars = (spec.bars || []).slice(0, 4);
 var lines = spec.lines || [];
 var footerInHero = bars.length > 0 && lines.length > 0;
 
 // 流式版面：每一區依實際列數預留高度，下一區從上一區結束 + 間隔開始。
-var heroY = 90;
-var heroW = (spec.bars && spec.bars.length > 0) ? 318 : 628;
-var heroFont = spec.heroFont || 46;
+var heroY = bars.length ? 92 : (lines.length === 0 ? 148 : (lines.length === 1 ? 124 : (lines.length === 2 ? 112 : 92))); // 稀疏卡置中
+var heroW = (spec.bars && spec.bars.length > 0) ? 300 : 606;
+var heroFont = spec.heroFont || (lines.length >= 6 ? 36 : 46); // 多行卡（週報 7 行）縮 hero 讓全部行顯示
 var heroText = '';
 var heroH = 0;
 if (spec.hero) {
@@ -886,18 +975,18 @@ heroFont = Math.max(22, Math.min(heroFont, 30, Math.floor(heroW * 2 / (heroUnits
 heroText = String(spec.hero);
 } else {
 var heroCap = heroW / 46;
-heroFont = heroUnits <= heroCap * 0.82 ? 46 : (heroUnits <= heroCap * 1.15 ? 36 : 30);
+heroFont = heroUnits <= heroCap * 0.82 ? heroFont : (heroUnits <= heroCap * 1.15 ? Math.min(heroFont, 36) : 30);
 heroText = platformCardFitText_(spec.hero, heroW / heroFont * 2);
 }
 var heroLines = Math.min(2, platformCardWrapLines_(heroText, heroW, heroFont));
 heroH = Math.ceil(heroLines * heroFont * 1.32);
-cardText_(slide, heroText, X(44), Y(heroY), X(heroW), Y(heroH), heroFont, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
+cardText_(slide, heroText, X(54), Y(heroY), X(heroW), Y(heroH), heroFont, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
 }
 var heroSubY = heroY + heroH + 4;
 var heroSubH = 0;
 if (spec.heroSub) {
-var subMaxLines = heroW > 318 ? 4 : 3;
-var subFont = spec.heroSubFont || 19;
+var subMaxLines = heroW > 300 ? 4 : 3;
+var subFont = spec.heroSubFont || (lines.length >= 6 ? 17 : 19);
 var subLines = Math.min(subMaxLines, platformCardWrapLines_(spec.heroSub, heroW, subFont));
 var subText = String(spec.heroSub).split('\n').slice(0, subMaxLines).join('\n');
 if (platformCardWrapLines_(subText, heroW, subFont) > subMaxLines) {
@@ -906,40 +995,41 @@ Math.floor(heroW / subFont * subMaxLines));
 subLines = Math.min(subMaxLines, platformCardWrapLines_(subText, heroW, subFont));
 }
 heroSubH = subLines * Math.round(subFont * 1.32);
-cardText_(slide, subText, X(44), Y(heroSubY), X(heroW), Y(heroSubH), subFont, false, '#52525B');
+cardText_(slide, subText, X(54), Y(heroSubY), X(heroW), Y(heroSubH), subFont, false, '#52525B');
 }
 var leftEnd = heroSubY + heroSubH;
 // footer highlight（還可吃）：左欄黃色小膠囊黑框，獨立預留高度
 if (footerInHero && spec.footer) {
-cardRect_(slide, X(44), Y(leftEnd + 4), X(318), Y(34), '#FEF9C3', '#000000', 2);
-cardText_(slide, platformCardFitText_(spec.footer, 282 / 20), X(62), Y(leftEnd + 9), X(282), Y(28), 20, true, '#854D0E');
+cardPanel_(slide, X(52), Y(leftEnd + 2), X(304), Y(38), X(16), '#000000');
+cardPanel_(slide, X(54), Y(leftEnd + 4), X(300), Y(34), X(14), '#FEF9C3');
+cardText_(slide, platformCardFitText_(spec.footer, 268 / 20), X(70), Y(leftEnd + 9), X(268), Y(28), 20, true, '#854D0E');
 leftEnd = leftEnd + 4 + 34;
 }
 
 // 進度條（右欄：標籤左、數值右；軌道黑框，填充在框內）
-var by = 94;
+var by = 96;
 for (var i = 0; i < bars.length; i++) {
-cardText_(slide, platformCardFitText_(bars[i].label, 120 / 17), X(386), Y(by), X(120), Y(24), 17, true, '#18181B');
-cardText_(slide, platformCardFitText_(bars[i].valueText, 166 / 17), X(506), Y(by), X(166), Y(24), 17, false, '#52525B', SlidesApp.ParagraphAlignment.END);
-cardRect_(slide, X(386), Y(by + 27), X(286), Y(14), '#F4F4F5');
-cardRect_(slide, X(388), Y(by + 29), X(Math.max(10, Math.round(282 * platformCardPct_(bars[i].pct, 1)))), Y(10), bars[i].color);
-cardRect_(slide, X(386), Y(by + 27), X(286), Y(14), 'transparent', '#000000', 2);
+cardText_(slide, platformCardFitText_(bars[i].label, 110 / 17), X(374), Y(by), X(110), Y(24), 17, true, '#18181B');
+cardText_(slide, platformCardFitText_(bars[i].valueText, 176 / 17), X(484), Y(by), X(176), Y(24), 17, false, '#52525B', SlidesApp.ParagraphAlignment.END);
+cardRect_(slide, X(374), Y(by + 27), X(286), Y(14), '#F4F4F5');
+cardRect_(slide, X(376), Y(by + 29), X(Math.max(10, Math.round(282 * platformCardPct_(bars[i].pct, 1)))), Y(10), bars[i].color);
+cardRect_(slide, X(374), Y(by + 27), X(286), Y(14), 'transparent', '#000000', 2);
 by += 40;
 }
-var barsEnd = bars.length > 0 ? 94 + (bars.length - 1) * 40 + 41 : 0;
+var barsEnd = bars.length > 0 ? 96 + (bars.length - 1) * 40 + 41 : 0;
 
 // 內文列：粉彩膠囊列（LINE Flex 同色票輪替）+ 黑框，逐列疏排。
 // fullLines（建議選項）：完整菜名換行、絕不用 … 吃字；放不下縮字級（下限 16）。
-var bottomLimit = (!footerInHero && spec.footer) ? 330 : 372;
+var bottomLimit = (!footerInHero && spec.footer) ? 306 : 364;
 var lineY = Math.max(leftEnd, barsEnd) + 10;
 var chipColors = ['#FEF9C3', '#EFF6FF', '#FFF1F2', '#ECFEFF', '#DCFCE7'];
-var chipMode = lines.length <= 4; // 多列（週報/監控）改緊湊列，避免膠囊擠爆
+var chipMode = lines.length <= 4 && !(spec.footer && lines.length > 2); // 有 footer 時 3 行以上 compact，避免只顯示一半
 if (lines.length > 0 && lineY < bottomLimit - 36) {
 var lineFont = spec.lineFont || 23;
 var maxLineRows = spec.fullLines ? 3 : 2;
 function lineRows_(f) {
 var t = 0;
-for (var q = 0; q < lines.length; q++) t += Math.min(maxLineRows, platformCardWrapLines_(lines[q], 608, f));
+for (var q = 0; q < lines.length; q++) t += Math.min(maxLineRows, platformCardWrapLines_(lines[q], 570, f));
 return t;
 }
 function linesHeight_(f) {
@@ -952,7 +1042,7 @@ var rowH = Math.round(lineFont * 1.4);
 var shown = [];
 var usedH = 0;
 for (var li = 0; li < lines.length; li++) {
-var need = Math.min(maxLineRows, platformCardWrapLines_(lines[li], 608, lineFont));
+var need = Math.min(maxLineRows, platformCardWrapLines_(lines[li], 570, lineFont));
 var itemH = chipMode ? need * rowH + 10 : need * rowH;
 var gapH = chipMode ? 6 : 4;
 var reserveH = (li < lines.length - 1 && !spec.fullLines) ? rowH + gapH + (chipMode ? 10 : 0) : 0;
@@ -964,24 +1054,25 @@ usedH += itemH + gapH;
 var curY = lineY;
 for (var j = 0; j < shown.length; j++) {
 if (chipMode) {
-cardRect_(slide, X(36), Y(curY), X(648), Y(shown[j].itemH), chipColors[j % chipColors.length], '#000000', 2);
-cardText_(slide, shown[j].text, X(56), Y(curY + 5), X(608), Y(shown[j].rows * rowH), lineFont, false, '#18181B');
+cardPanel_(slide, X(52), Y(curY - 2), X(610), Y(shown[j].itemH + 4), X(16), '#000000');
+cardPanel_(slide, X(54), Y(curY), X(606), Y(shown[j].itemH), X(14), chipColors[j % chipColors.length]);
+cardText_(slide, shown[j].text, X(72), Y(curY + 5), X(570), Y(shown[j].rows * rowH), lineFont, false, '#18181B');
 curY += shown[j].itemH + 6;
 } else {
-cardRect_(slide, X(40), Y(curY + 3), X(9), Y(Math.max(16, shown[j].itemH - 6)), '#FDE047', '#000000', 1.5);
-cardText_(slide, shown[j].text, X(60), Y(curY), X(604), Y(shown[j].rows * rowH), lineFont, false, '#18181B');
+cardRect_(slide, X(58), Y(curY + 3), X(9), Y(Math.max(16, shown[j].itemH - 6)), '#FDE047', '#000000', 1.5);
+cardText_(slide, shown[j].text, X(78), Y(curY), X(582), Y(shown[j].rows * rowH), lineFont, false, '#18181B');
 curY += shown[j].itemH + 4;
 }
 }
 if (shown.length < lines.length) {
-cardText_(slide, '…還有 ' + (lines.length - shown.length) + ' 項', X(56), Y(curY), X(608), Y(rowH), lineFont, false, '#52525B');
+cardText_(slide, '…還有 ' + (lines.length - shown.length) + ' 項', X(72), Y(curY), X(570), Y(rowH), lineFont, false, '#52525B');
 }
 }
 
 // Footer 黑色膠囊 + 黃字（網頁版黑底黃字按鈕感）
 if (spec.footer && !footerInHero) {
-cardRect_(slide, X(36), Y(338), X(648), Y(42), '#000000');
-cardText_(slide, platformCardFitText_(spec.footer, 608 / 22), X(56), Y(347), X(608), Y(30), 22, true, '#FDE047', SlidesApp.ParagraphAlignment.CENTER, PLATFORM_CARD_HEAD_FONT);
+cardPanel_(slide, X(54), Y(324), X(606), Y(40), X(16), '#000000');
+cardText_(slide, platformCardFitText_(spec.footer, 570 / 22), X(72), Y(332), X(570), Y(30), 22, true, '#FDE047', SlidesApp.ParagraphAlignment.CENTER, PLATFORM_CARD_HEAD_FONT);
 }
 
 
@@ -1033,7 +1124,23 @@ var body = '';
 try { body = String(res.getContentText() || '').slice(0, 300); } catch (e) {}
 console.warn('⚠️ [圖片卡片] ' + stage + ' 失敗 HTTP ' + res.getResponseCode() + ' body=' + body);
 }
-// 1) Slides API thumbnail
+// 1) docs export/png（實測可用路徑優先，避免每次先吃一次 403）
+try {
+var exportRes = UrlFetchApp.fetch(
+'https://docs.google.com/presentation/d/' + encodeURIComponent(presId) +
+'/export/png?id=' + encodeURIComponent(presId) +
+'&pageid=' + encodeURIComponent(pageId),
+{ headers: auth, muteHttpExceptions: true, followRedirects: true }
+);
+if (exportRes.getResponseCode() === 200) {
+var exportBlob = exportRes.getBlob();
+if (exportBlob && exportBlob.getBytes().length > 1000) return exportBlob;
+console.warn('⚠️ [圖片卡片] export/png 回傳過小 bytes=' + (exportBlob ? exportBlob.getBytes().length : 0));
+} else {
+logFail_('export/png', exportRes);
+}
+} catch (e) { console.warn('⚠️ [圖片卡片] export/png 例外:', e); }
+// 2) Slides API thumbnail（GCP 未啟用 Slides API 時回 403，僅作備援）
 try {
 var thumbRes = UrlFetchApp.fetch(
 'https://slides.googleapis.com/v1/presentations/' + encodeURIComponent(presId) +
@@ -1052,22 +1159,6 @@ logFail_('PNG 下載', imgRes);
 logFail_('thumbnail 匯出', thumbRes);
 }
 } catch (e) { console.warn('⚠️ [圖片卡片] thumbnail 例外:', e); }
-// 2) docs export/png
-try {
-var exportRes = UrlFetchApp.fetch(
-'https://docs.google.com/presentation/d/' + encodeURIComponent(presId) +
-'/export/png?id=' + encodeURIComponent(presId) +
-'&pageid=' + encodeURIComponent(pageId),
-{ headers: auth, muteHttpExceptions: true, followRedirects: true }
-);
-if (exportRes.getResponseCode() === 200) {
-var exportBlob = exportRes.getBlob();
-if (exportBlob && exportBlob.getBytes().length > 1000) return exportBlob;
-console.warn('⚠️ [圖片卡片] export/png 回傳過小 bytes=' + (exportBlob ? exportBlob.getBytes().length : 0));
-} else {
-logFail_('export/png', exportRes);
-}
-} catch (e) { console.warn('⚠️ [圖片卡片] export/png 例外:', e); }
 // 3) DriveApp thumbnail
 try {
 var thumbBlob = DriveApp.getFileById(presId).getThumbnail();
@@ -1091,7 +1182,7 @@ var targets = platformCardTargets_(goals);
 var dateStr = getTodayDateString();
 var remain = targets.cal - totals.cal;
 var lines = (todayLogs || []).slice(0, 4).map(function (l) {
-return (l.time || '') + '  ' + platformCardTruncate_(l.dish_name || '', 11) +
+return (l.time || '') + '  ' + String(l.dish_name || '') +
 ' — ' + (Number(l.calories) || 0) + (isEn ? ' kcal' : ' 大卡') +
 ' · ' + (isEn ? 'protein ' : '蛋白質 ') + (Number(l.protein) || 0) + 'g';
 });
@@ -1262,7 +1353,7 @@ return imgRes;
 }
 
 /** Messenger 卡片訊息：上傳 image attachment + quick replies。 */
-function sendMessengerCard_(psid, blob, props, tokens) {
+function sendMessengerCard_(psid, blob, props, tokens, actions) {
 try {
 if (!props) props = PropertiesService.getScriptProperties();
 var token = (tokens && tokens.messenger) || props.getProperty('FB_PAGE_ACCESS_TOKEN') || '';
@@ -1290,7 +1381,7 @@ recipient: { id: String(psid) },
 messaging_type: 'RESPONSE',
 message: {
 attachment: { type: 'image', payload: { attachment_id: attachmentId } },
-quick_replies: platformMainActions_().map(function (b) {
+quick_replies: (actions && actions.length > 0 ? actions : platformMainActions_()).slice(0, 13).map(function (b) {
 return { content_type: 'text', title: String(b.title).slice(0, 20), payload: String(b.payload) };
 })
 }
@@ -1309,20 +1400,33 @@ return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: St
 */
 function sendPlatformCardReply_(ctx, spec, fallbackText, props, opts) {
 if (!ctx || !ctx.userId) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少 ctx.userId' };
-if ((ctx.platform === 'whatsapp' || ctx.platform === 'messenger') && platformImageCardsEnabled_(props)) {
+// 處理已耗時過久（AI/Gist 慢）時跳過卡片生成直接回文字：
+// 卡片生成（Slides+匯出+上傳）本身要數秒，累積太久會讓用戶以為沒回覆、
+// typing 動畫（25 秒）也早已消失。文字先送達優先於精美卡片。
+var elapsedMs = ctx.startedAtMs ? (Date.now() - ctx.startedAtMs) : 0;
+if (elapsedMs > 10000) platformSendTyping_(ctx, props);
+platformRunBreadcrumb_(ctx, 'typing-sent'); // 續送 typing，刷新 25 秒窗口
+if ((ctx.platform === 'whatsapp' || ctx.platform === 'messenger') && platformImageCardsEnabled_(props) && elapsedMs <= 18000) {
+try {
 var blob = platformRenderCardPng_(spec);
 if (blob) {
 var res = ctx.platform === 'whatsapp'
-? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, (opts && opts.bodyText) ? opts.bodyText : platformShortCardBody_(spec, fallbackText), platformWhatsAppActions_(), props, ctx.tokens)
-: sendMessengerCard_(ctx.userId.replace(/^FB:/, ''), blob, props, ctx.tokens);
+? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, (opts && opts.bodyText) ? opts.bodyText : platformShortCardBody_(spec, fallbackText), (opts && opts.actions) || platformWhatsAppActions_(), props, ctx.tokens)
+: sendMessengerCard_(ctx.userId.replace(/^FB:/, ''), blob, props, ctx.tokens, opts && opts.actions);
 if (res && res.success) return res;
 console.warn('⚠️ [圖片卡片] ' + ctx.platform + ' 卡片傳送失敗，退回文字');
 }
+} catch (cardErr) {
+console.warn('⚠️ [圖片卡片] 卡片路徑例外，退回文字:', cardErr);
+}
+} else if (elapsedMs > 18000) {
+console.warn('⚠️ [圖片卡片] 已處理 ' + elapsedMs + 'ms，跳過卡片直接回文字');
+platformRunBreadcrumb_(ctx, 'card-skipped-slow', elapsedMs + 'ms');
 }
 if (opts && opts.noTextFallback) {
 return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '圖片卡片失敗（呼叫端自行 fallback）' };
 }
-return sendPlatformTextWithActions(ctx, fallbackText, props);
+return sendPlatformTextWithActions(ctx, fallbackText, props, opts && opts.actions);
 }
 
 /** 餐點確認：圖片卡片 + 按鈕，失敗退回文字確認。 */
@@ -1334,11 +1438,40 @@ var remain = targets.cal - totals.cal;
 var body = remain >= 0
 ? (isEn ? '🎯 ' + remain + ' kcal left today' : '🎯 今天還可吃 ' + remain + ' 大卡')
 : (isEn ? '⚠️ ' + (-remain) + ' kcal over goal' : '⚠️ 已超出目標 ' + (-remain) + ' 大卡');
-return sendPlatformCardReply_(
+var portionActions = platformPortionActions_(meal, isEn);
+var cardActions = ctx.platform === 'whatsapp'
+? platformWhatsAppActions_()
+: portionActions.concat(platformMainActions_().slice(0, 2));
+var res = sendPlatformCardReply_(
 ctx, spec,
 platformFormatMealConfirm_(meal, todayLogs, goals, isEn),
-props, { bodyText: '*' + body + '*\n\n👇 點按鈕繼續' }
+props, { bodyText: '*' + body + '*\n\n👇 點按鈕繼續', actions: cardActions }
 );
+// WhatsApp 按鈕上限 3 個，倍數選項改用 list 下拉跟在卡片後（點選直接更新該餐）
+if (ctx.platform === 'whatsapp' && res && res.success) {
+var baseCal = Number(meal.baseCalories != null ? meal.baseCalories : meal.calories) || 0;
+var basePro = Number(meal.baseProtein != null ? meal.baseProtein : meal.protein) || 0;
+var rows = portionActions.map(function (a) {
+return {
+id: a.id,
+title: a.title,
+section: isEn ? 'Adjust portion' : '調整份量',
+description: a.mult === null
+? (isEn ? 'Tap, then type a number' : '點選後輸入數字')
+: (Math.round(baseCal * a.mult) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') +
+Math.round(basePro * a.mult * 10) / 10 + 'g')
+};
+});
+var listRes = sendWhatsAppList_(
+ctx.userId.replace(/^WA:/, ''),
+(isEn ? '🍽️ Wrong portion for ' : '🍽️ ') + (meal.dish_name || '') +
+(isEn ? '? Pick a multiplier and the record updates right away.' : ' 份量不對嗎？點下面選倍數，記錄會直接更新。'),
+isEn ? '🔢 Portion' : '🔢 調整份量',
+rows, props, ctx.tokens);
+res.followUpOk = !!(listRes && listRes.success);
+if (!res.followUpOk) console.warn('⚠️ [WhatsApp] 份量 list 跟隨訊息失敗，卡片已送出');
+}
+return res;
 }
 
 /** 錯誤卡片 + 按鈕（失敗退回文字 + 按鈕，讓使用者點按鈕就能繼續，不用打字）。 */
@@ -1673,8 +1806,8 @@ var lines = [
 '👥 今日活躍用戶：' + (stats.activeUsers == null ? '—' : stats.activeUsers),
 '🍽️ 今日記錄餐點：' + (stats.mealsToday == null ? '—' : stats.mealsToday),
 '💬 今日訊息：' + (stats.messagesToday == null ? '—' : stats.messagesToday) +
-'（LINE ' + bp.LINE + ' · WhatsApp ' + bp.WhatsApp + ' · Messenger ' + bp.Messenger +
-' · Telegram ' + bp.Telegram + ' · Web ' + bp.Web + '）',
+'（LINE ' + bp.LINE + ' · WA ' + bp.WhatsApp + ' · FB ' + bp.Messenger +
+' · TG ' + bp.Telegram + ' · Web ' + bp.Web + '）',
 '⚠️ 今日失敗事件：' + (stats.failuresToday == null ? '—' : stats.failuresToday) +
 (stats.sendHealth ? ' · 本小時傳送失敗 ' + stats.sendHealth.hourFailures : '')
 ];
@@ -2434,8 +2567,27 @@ return '🌐 語言已切換為繁體中文！🐼✨\n熊貓教練會用繁體�
 function handlePlatformTextCommand(ctx, userText, props, userGistId, githubPat, geminiApiKey, userLang, isEn, msgCache, dataUserId) {
 // 資料讀寫一律用主帳號 ID（已綁定時 dataUserId 為主帳號，未綁定等於 ctx.userId）
 const userId = dataUserId || ctx.userId;
-const text = String(userText || '').trim();
+let text = String(userText || '').trim();
 const lower = text.toLowerCase();
+// 待輸入狀態：點了「自訂倍數/改熱量/改蛋白質」後，下一則純數字訊息套用到該餐；
+// 傳其他指令則取消待輸入、照常處理。狀態存 Cache 10 分鐘，以平台身分為鍵。
+var pendingKey_ = 'PLATFORM_PENDING_EDIT_' + ctx.userId;
+try {
+var pendingRaw_ = CacheService.getScriptCache().get(pendingKey_);
+if (pendingRaw_) {
+var pending_ = JSON.parse(pendingRaw_);
+var numOnly_ = text.match(/^(\d+(?:\.\d+)?)\s*(?:倍|x|kcal|大卡|卡|g|克)?$/i);
+if (numOnly_) {
+CacheService.getScriptCache().remove(pendingKey_);
+var pendingNum_ = numOnly_[1];
+if (pending_.type === 'mult') text = '改 ' + pending_.dish + ' ' + pendingNum_ + '倍';
+else if (pending_.type === 'cal') text = '改 ' + pending_.dish + ' 熱量 ' + pendingNum_;
+else if (pending_.type === 'pro') text = '改 ' + pending_.dish + ' 蛋白質 ' + pendingNum_;
+} else {
+CacheService.getScriptCache().remove(pendingKey_);
+}
+}
+} catch (pendingErr_) { console.warn('⚠️ [平台] 待輸入狀態讀取失敗:', pendingErr_); }
 
 // 指令內所有傳送都走 trackSend_：記下是否有任何一次傳送失敗，供回傳值使用。
 // （舊行為：15 處 sendPlatformTextWithActions 的回傳值全被丟棄，長文斷在半路也看不出來。）
@@ -2536,7 +2688,9 @@ bindHero = isEn ? 'Invalid or expired' : '無效或已過期';
 bindSub = isEn ? 'Get a fresh code from your main account (綁定碼) and try again within 10 minutes.' : '請在主帳號重新取得綁定碼（傳「綁定碼」），10 分鐘內再試。';
 bindBody = bindSub + ' 🐼';
 }
-trackSend_(sendPlatformNoticeCard_(ctx, bindTitle, bindHero, bindSub, [], bindBody, isEn, props));
+trackSend_(sendPlatformNoticeCard_(ctx, bindTitle, bindHero, bindSub,
+[isEn ? '📊 Tap "Today" to see synced records' : '📊 點「今日」看同步後的紀錄',
+isEn ? '🔗 Send "bind status" to check' : '🔗 傳「綁定狀態」可確認綁定'], bindBody, isEn, props));
 return cmdDone_();
 }
 if (text === '解除綁定' || text === '解除绑定' || lower === 'unlink') {
@@ -2689,7 +2843,8 @@ const res = trackSend_(sendPlatformNoticeCard_(ctx,
 isEn ? '💧 Water logged' : '💧 已記錄補水',
 '+' + amount + 'ml',
 (isEn ? "Today's total: " : '今日累計喝水 ') + totWat + 'ml',
-[],
+[isEn ? '💧 Sip often through the day 🐼' : '💧 少量多次喝，熊貓陪你達標 🐼',
+isEn ? '📊 Tap "Today" for the full summary' : '📊 點「今日」看完整總結'], 
 isEn
 ? '💧 Logged +' + amount + 'ml of water! Today\'s total: ' + totWat + 'ml. Keep going! 🐼'
 : '💧 已記錄補水 +' + amount + 'ml！今日累計喝水 ' + totWat + 'ml，繼續加油！🐼',
@@ -2710,7 +2865,8 @@ const res = trackSend_(sendPlatformNoticeCard_(ctx,
 isEn ? '⚖️ Weight logged' : '⚖️ 已記錄體重',
 weight + (isEn ? ' kg' : ' 公斤'),
 isEn ? 'Keep it up! 🐼' : '繼續加油！🐼',
-[],
+[isEn ? '📈 Send "weight" to see your 7-day trend' : '📈 傳「體重」看近 7 天趨勢',
+isEn ? '🐼 Steady beats perfect' : '🐼 穩定記錄比完美更重要'], 
 isEn
 ? '⚖️ Weight logged: ' + weight + ' kg. Keep it up! 🐼'
 : '⚖️ 已記錄體重：' + weight + ' 公斤，繼續加油！🐼',
@@ -3109,7 +3265,58 @@ if (typeof deleteMealLog === 'function') deleteMealLog(userId, delMealMatch_[1].
 return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', delMealMatch_[1].trim(), '', [],
 (isEn ? '🗑️ Deleted: ' : '🗑️ 已刪除：') + delMealMatch_[1].trim() + ' 🐼');
 }
-// 倍數調整（改 1.5倍 / 一半 / 兩倍 / 牛肉麵 2倍）
+// 份量選單 / 自訂倍數（meal 卡倍數選項的入口）
+var portionMenuMatch_ = text.match(/^(?:份量選單|調整份量)\s*(.*)$/);
+var customMultMatch_ = text.match(/^自訂倍數\s*(.*)$/);
+var editFieldMatch_ = text.match(/^改(熱量|蛋白質)\s*(.*)$/);
+var pendingEdit_ = null;
+if (customMultMatch_) pendingEdit_ = { type: 'mult', dish: customMultMatch_[1].trim() };
+else if (editFieldMatch_ && editFieldMatch_[2].trim() && !/^\d/.test(editFieldMatch_[2].trim())) {
+pendingEdit_ = { type: editFieldMatch_[1] === '熱量' ? 'cal' : 'pro', dish: editFieldMatch_[2].trim() };
+}
+if (pendingEdit_) {
+try {
+CacheService.getScriptCache().put(pendingKey_, JSON.stringify(pendingEdit_), 600);
+} catch (peErr) { console.warn('⚠️ [平台] 待輸入狀態寫入失敗:', peErr); }
+var peLabel = pendingEdit_.type === 'mult'
+? (isEn ? '✏️ Custom portion' : '✏️ 自訂倍數')
+: pendingEdit_.type === 'cal'
+? (isEn ? '✏️ Edit kcal' : '✏️ 改熱量')
+: (isEn ? '✏️ Edit protein' : '✏️ 改蛋白質');
+var peExample = pendingEdit_.type === 'mult' ? '1.2' : pendingEdit_.type === 'cal' ? '500' : '30';
+return notice_(peLabel,
+pendingEdit_.dish || (isEn ? 'Last meal' : '上一餐'), '', [],
+isEn
+? '✏️ Just reply with a number, e.g. "' + peExample + '", and I will update this meal 🐼'
+: '✏️ 直接回覆數字即可，例如「' + peExample + '」，我會更新這餐並回新卡片 🐼');
+}
+if (portionMenuMatch_ && ctx.platform === 'whatsapp') {
+var pmLogs = cachedTodayLogs_(todayStr_);
+var pmName = portionMenuMatch_[1].trim();
+var pmTarget = pmName
+? pmLogs.filter(function (l) { return String(l.baseDishName || l.dish_name || '').indexOf(pmName) >= 0; }).pop()
+: pmLogs[pmLogs.length - 1];
+if (pmTarget) {
+var pmActions = platformPortionActions_(pmTarget, isEn);
+var pmBaseCal = Number(pmTarget.baseCalories != null ? pmTarget.baseCalories : pmTarget.calories) || 0;
+trackSend_(sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
+(isEn ? '🍽️ Adjust portion: ' : '🍽️ 調整份量：') + (pmTarget.dish_name || ''),
+isEn ? '🔢 Portion' : '🔢 調整份量',
+pmActions.map(function (a) {
+return { id: a.id, title: a.title, section: isEn ? 'Adjust portion' : '調整份量',
+description: a.mult === null ? (isEn ? 'Tap, then type a number' : '點選後輸入數字')
+: (Math.round(pmBaseCal * a.mult) + (isEn ? ' kcal' : ' 大卡')) };
+}), props, ctx.tokens));
+return cmdDone_();
+}
+}
+if (portionMenuMatch_) {
+return notice_(isEn ? '🔢 Adjust portion' : '🔢 調整份量',
+portionMenuMatch_[1].trim() || (isEn ? 'Last meal' : '上一餐'), '',
+['0.5 倍', '1 倍', '1.5 倍', '2 倍', '3 倍'],
+isEn ? '🔢 Type e.g. "改 meal 1.5倍" to adjust 🐼' : '🔢 輸入「改 餐名 1.5倍」即可調整份量 🐼');
+}
+// 倍數調整（改 1.5倍 / 一半 / 兩倍 / 牛肉麵 2倍 / meal 卡倍數選項）
 var mult_ = null, multName_ = '';
 var multNamed = text.match(/^(?:改|修改|改成)?\s*(.+?)\s*(\d+(?:\.\d+)?)\s*(?:倍|x)$/i);
 if (/^(?:改|修改|改成|吃)?\s*(?:整份)?(一半|半份|0\.5倍)$/.test(text) || lower === 'half') mult_ = 0.5;
@@ -3123,38 +3330,90 @@ if (multOnly) mult_ = Number(multOnly[1]);
 if (mult_ !== null && mult_ > 0 && mult_ <= 10) {
 var mmLogs = cachedTodayLogs_(todayStr_);
 var mmTarget = multName_
-? mmLogs.filter(function (l) { return String(l.dish_name || '').indexOf(multName_) >= 0; })[0]
+? mmLogs.filter(function (l) {
+return String(l.baseDishName || '').indexOf(multName_) >= 0 ||
+String(l.dish_name || '').indexOf(multName_) >= 0;
+}).pop()
 : mmLogs[mmLogs.length - 1];
 if (!mmTarget) return notice_(isEn ? '🔢 Portion' : '🔢 份量調整', isEn ? 'No meal found' : '找不到餐點', '', [],
 isEn ? '🔢 No meal to adjust today.' : '🔢 今天沒有可調整的餐點。');
-var baseCal = Number(mmTarget.baseCalories != null ? mmTarget.baseCalories : mmTarget.calories) || 0;
-var upd = { id: mmTarget.id || mmTarget.timestamp, baseDishName: mmTarget.baseDishName || mmTarget.dish_name,
-calories: Math.round(baseCal * mult_),
-protein: Math.round(((Number(mmTarget.baseProtein != null ? mmTarget.baseProtein : mmTarget.protein) || 0) * mult_) * 10) / 10,
-carbs: Math.round(((Number(mmTarget.baseCarbs != null ? mmTarget.baseCarbs : mmTarget.carbs) || 0) * mult_) * 10) / 10,
-fat: Math.round(((Number(mmTarget.baseFat != null ? mmTarget.baseFat : mmTarget.fat) || 0) * mult_) * 10) / 10,
-water: Math.round((Number(mmTarget.baseWater != null ? mmTarget.baseWater : mmTarget.water) || 0) * mult_) };
+// 以原始（1 倍）數值為基準換算並存回 base*，重複調整不會越乘越大（與 LINE 一致）
+var mmBaseName = platformCleanBaseName_(mmTarget) || (isEn ? 'Meal' : '餐點');
+var mmBase = {
+cal: Number(mmTarget.baseCalories != null ? mmTarget.baseCalories : mmTarget.calories) || 0,
+pro: Number(mmTarget.baseProtein != null ? mmTarget.baseProtein : mmTarget.protein) || 0,
+carb: Number(mmTarget.baseCarbs != null ? mmTarget.baseCarbs : mmTarget.carbs) || 0,
+fat: Number(mmTarget.baseFat != null ? mmTarget.baseFat : mmTarget.fat) || 0,
+wat: Number(mmTarget.baseWater != null ? mmTarget.baseWater : mmTarget.water) || 0
+};
+var mmNewName = mult_ === 1 ? mmBaseName : (isEn ? mult_ + 'x ' + mmBaseName : mult_ + '倍的' + mmBaseName);
+var mmBaseBreakdown = (mmTarget.baseBreakdown && mmTarget.baseBreakdown.length > 0)
+? mmTarget.baseBreakdown : (mmTarget.breakdown || []);
+var upd = { id: mmTarget.id || mmTarget.timestamp,
+dish_name: mmNewName, baseDishName: mmBaseName, multiplier: mult_,
+calories: Math.round(mmBase.cal * mult_),
+protein: Math.round(mmBase.pro * mult_ * 10) / 10,
+carbs: Math.round(mmBase.carb * mult_ * 10) / 10,
+fat: Math.round(mmBase.fat * mult_ * 10) / 10,
+water: Math.round(mmBase.wat * mult_),
+baseCalories: mmBase.cal, baseProtein: mmBase.pro, baseCarbs: mmBase.carb,
+baseFat: mmBase.fat, baseWater: mmBase.wat,
+breakdown: mmBaseBreakdown.map(function (item) {
+return Object.assign({}, item, {
+calories: Math.round((Number(item.calories) || 0) * mult_),
+protein: Math.round((Number(item.protein) || 0) * mult_ * 10) / 10
+});
+}),
+baseBreakdown: mmBaseBreakdown.length > 0 ? mmBaseBreakdown : undefined,
+comment: String(mmTarget.comment || '').replace(/\s*\(.*倍.*份量\)/g, '').replace(/\s*\(.*x portion\)/gi, '') +
+(mult_ === 1 ? '' : (isEn ? ' (' + mult_ + 'x portion)' : ' (' + mult_ + '倍份量)')),
+panda_comment: String(mmTarget.panda_comment || mmTarget.comment || '')
+.replace(/\s*\(.*倍.*份量\)/g, '').replace(/\s*\(.*x portion\)/gi, '') };
 var updatedMeal = (typeof updateOrSaveMealLog === 'function')
 ? updateOrSaveMealLog(userId, upd, userGistId, githubPat, props) : null;
-return notice_(isEn ? '🔢 Portion adjusted' : '🔢 份量已調整',
-(mmTarget.dish_name || '') + ' ×' + mult_, upd.calories + ' kcal', [],
-(isEn ? '🔢 Adjusted to ' : '🔢 已調整為 ') + mult_ + (isEn ? 'x portion: ' : ' 倍份量：') +
-(mmTarget.dish_name || '') + ' ' + upd.calories + ' kcal 🐼');
+var mmMeal = Object.assign({}, mmTarget, upd, updatedMeal || {});
+var mmTodayLogs = mmLogs.map(function (l) { return l === mmTarget ? mmMeal : l; });
+if (msgCache && msgCache.todayLogsByDate) msgCache.todayLogsByDate[todayStr_] = mmTodayLogs;
+// 調整後回新 meal 卡（含倍數選項，可再調整）
+trackSend_(sendPlatformMealConfirm_(ctx, mmMeal, mmTodayLogs, cachedGoals_(), isEn, props));
+return cmdDone_();
 }
-// 改餐點數值（改 熱量 500 / 改 蛋白質 30）
+// 改餐點數值（改 熱量 500 / 改 蛋白質 30 / 改 橘子 熱量 500；meal 卡改熱量/改蛋白質待輸入也走這裡）
 var editMatch_ = text.match(/^(?:改|修改)\s+(.+)$/);
 if (editMatch_ && /(熱量|蛋白質|碳水|脂肪|kcal|卡)/i.test(editMatch_[1])) {
 var er = editMatch_[1];
 var eUpd = {};
-var eCal = er.match(/(\d+)\s*(?:kcal|cal|大卡|卡)/i) || er.match(/熱量\s*(\d+)/i); if (eCal) eUpd.calories = Number(eCal[1]);
+var eCal = er.match(/(\d+(?:\.\d+)?)\s*(?:kcal|cal|大卡|卡)/i) || er.match(/熱量\s*(\d+(?:\.\d+)?)/i);
+if (eCal) eUpd.calories = Math.round(Number(eCal[1]));
 var ePro = er.match(/蛋白質\s*(\d+(?:\.\d+)?)/i); if (ePro) eUpd.protein = Number(ePro[1]);
 var eCarb = er.match(/碳水\s*(\d+(?:\.\d+)?)/i); if (eCarb) eUpd.carbs = Number(eCarb[1]);
 var eFat = er.match(/脂肪\s*(\d+(?:\.\d+)?)/i); if (eFat) eUpd.fat = Number(eFat[1]);
-if (Object.keys(eUpd).length && typeof updateOrSaveMealLog === 'function') {
-updateOrSaveMealLog(userId, eUpd, userGistId, githubPat, props);
-return notice_(isEn ? '✏️ Meal updated' : '✏️ 餐點已修正',
-Object.keys(eUpd).map(function (k) { return k + ' ' + eUpd[k]; }).join(' · '), '', [],
-isEn ? '✏️ Last meal updated 🐼' : '✏️ 已修正上一餐數值 🐼');
+if (Object.keys(eUpd).length) {
+var eName = er.replace(/(熱量|蛋白質|碳水|脂肪)\s*\d+(?:\.\d+)?\s*(?:kcal|cal|大卡|卡|g|克)?/gi, '')
+.replace(/\d+(?:\.\d+)?\s*(?:kcal|cal|大卡|卡)/gi, '').trim();
+var eLogs = cachedTodayLogs_(todayStr_);
+var eTarget = eName
+? eLogs.filter(function (l) {
+return String(l.baseDishName || '').indexOf(eName) >= 0 ||
+String(l.dish_name || '').indexOf(eName) >= 0;
+}).pop()
+: eLogs[eLogs.length - 1];
+if (!eTarget) return notice_(isEn ? '✏️ Edit meal' : '✏️ 改數值', isEn ? 'No meal found' : '找不到餐點', '', [],
+isEn ? '✏️ No meal to edit today.' : '✏️ 今天沒有可修改的餐點。');
+// 同步 base*（除以目前倍數），之後再調整倍數仍以修改後數值為基準
+var eMult = Number(eTarget.multiplier) || 1;
+eUpd.id = eTarget.id || eTarget.timestamp;
+if (eUpd.calories != null) eUpd.baseCalories = Math.round(eUpd.calories / eMult);
+if (eUpd.protein != null) eUpd.baseProtein = Math.round(eUpd.protein / eMult * 10) / 10;
+if (eUpd.carbs != null) eUpd.baseCarbs = Math.round(eUpd.carbs / eMult * 10) / 10;
+if (eUpd.fat != null) eUpd.baseFat = Math.round(eUpd.fat / eMult * 10) / 10;
+var eUpdated = (typeof updateOrSaveMealLog === 'function')
+? updateOrSaveMealLog(userId, eUpd, userGistId, githubPat, props) : null;
+var eMeal = Object.assign({}, eTarget, eUpd, eUpdated || {});
+var eTodayLogs = eLogs.map(function (l) { return l === eTarget ? eMeal : l; });
+if (msgCache && msgCache.todayLogsByDate) msgCache.todayLogsByDate[todayStr_] = eTodayLogs;
+trackSend_(sendPlatformMealConfirm_(ctx, eMeal, eTodayLogs, cachedGoals_(), isEn, props));
+return cmdDone_();
 }
 }
 // 問題回報
@@ -3434,11 +3693,16 @@ if (!props) props = PropertiesService.getScriptProperties();
 var tokens = ctx.tokens || platformTokens_(props);
 function post(url, token, payload) {
 try {
-UrlFetchApp.fetch(url, {
+var res = UrlFetchApp.fetch(url, {
 method: 'post', contentType: 'application/json',
 headers: { Authorization: 'Bearer ' + token },
 payload: JSON.stringify(payload), muteHttpExceptions: true
 });
+var code = res.getResponseCode();
+if (code < 200 || code >= 300) {
+console.warn('⚠️ [typing] HTTP ' + code + ': ' + String(res.getContentText() || '').slice(0, 200));
+platformRunBreadcrumb_(ctx, 'typing-http-' + code, String(res.getContentText() || '').slice(0, 150));
+}
 } catch (e) { console.warn('⚠️ [typing] 送出失敗（不影響回覆）:', e); }
 }
 if (ctx.platform === 'whatsapp' && ctx.rawId && tokens.whatsapp && tokens.whatsappPhoneId) {
@@ -3475,6 +3739,8 @@ return false;
 }
 events.forEach(function (ctx) {
 ctx.tokens = tokens;
+ctx.startedAtMs = Date.now();
+platformRunBreadcrumb_(ctx, 'received', ctx.text ? 'text' : (ctx.imageBase64 ? 'image' : (ctx.audioBase64 ? 'audio' : 'other')));
 try {
 if (platformEventSeen_(ctx.platform, ctx.rawId)) {
 console.warn('⚠️ [平台重試防護] 重複事件已略過：' + ctx.platform + ' / ' + ctx.rawId);
@@ -3503,6 +3769,7 @@ sent = handlePlatformMessage(ctx, props, geminiApiKey, githubPat);
 console.error('🚨 [平台訊息處理例外] ' + ctx.platform + ' / ' + ctx.userId + ':', msgErr);
 sent = false;
 }
+platformRunBreadcrumb_(ctx, sent ? 'reply-sent' : 'reply-failed');
 if (sent) {
 platformEventMarkSeen_(ctx.platform, ctx.rawId);
 } else {

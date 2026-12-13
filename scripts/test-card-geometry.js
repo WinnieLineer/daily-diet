@@ -50,7 +50,7 @@ const ctx = {
   PLATFORM_CARD_FONT: 'Noto Sans TC',
   PLATFORM_CARD_HEAD_FONT: 'Zen Maru Gothic',
   SlidesApp: {
-    ShapeType: { ROUND_RECTANGLE: 'ROUND_RECTANGLE', RECTANGLE: 'RECTANGLE' },
+    ShapeType: { ROUND_RECTANGLE: 'ROUND_RECTANGLE', RECTANGLE: 'RECTANGLE', OVAL: 'OVAL' },
     ParagraphAlignment: { START: 'START', END: 'END', CENTER: 'CENTER' },
     ContentAlignment: { TOP: 'TOP' },
     create: () => ({
@@ -77,7 +77,7 @@ const ctx = {
 vm.createContext(ctx);
 for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_',
-  'cardRect_', 'cardBand_', 'cardText_', 'platformRenderCardPng_',
+  'cardRect_', 'cardPanel_', 'cardBand_', 'cardText_', 'platformRenderCardPng_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardBody_', 'platformRecommendationCardSpec_']) {
   vm.runInContext(extractFunction(fn), ctx);
 }
@@ -103,17 +103,24 @@ function renderAndCheck(name, spec) {
     }
   }
   // neo 卡面：白卡黑框 + 硬陰影 + 黃色 header 膠囊（網頁版/LINE 同設計語言）
-  const card = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.x === 16 && sh.y === 14 && sh.w === 684 && sh.h === 368);
-  if (!card) problems.push('缺少 neo 白卡外框');
-  const shadow = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.x === 24 && sh.y === 22);
-  if (!shadow) problems.push('缺少硬陰影');
-  const header = shapes.find(sh => sh.type === 'ROUND_RECTANGLE' && sh.x === 36 && sh.y === 28 && sh.w === 648 && sh.h === 48);
+  // 2026-12-13 邊框出界修復：外框內縮、固定圓角面板（矩形+四角圓）、陰影偏移 5
+  const card = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 66 && sh.y === 20 && sh.w === 582 && sh.h === 356);
+  if (!card) problems.push('缺少 neo 白卡外框（固定圓角面板）');
+  const shadow = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 71 && sh.y === 25 && sh.w === 582 && sh.h === 356);
+  if (!shadow) problems.push('缺少硬陰影（偏移 5）');
+  const header = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 70 && sh.y === 32 && sh.w === 574 && sh.h === 50);
   if (!header) problems.push('header 非黃色膠囊');
+  // 所有形狀（含邊框/陰影）必須完整在畫布內且四邊留 >=20 邊距，不得出界貼邊
+  for (const sh of shapes) {
+    if (sh.x < 20 || sh.y < 20 || sh.x + sh.w > 700 || sh.y + sh.h > 385) {
+      problems.push(`形狀出界/貼邊: ${sh.type} (${sh.x},${sh.y},${sh.w}x${sh.h})`);
+    }
+  }
   // 右上字標：🐼 DAILY DIET、預留寬度、不與標題重疊
   const logo = boxes.find(b => /DAILY DIET/.test(b.text));
   if (!logo) problems.push('找不到右上字標');
   else if (!(logo.size >= 18)) problems.push(`字標太小: ${logo.size}`);
-  else if (logo.x + logo.w > 720 - 36) problems.push('字標貼邊無預留');
+  else if (logo.x + logo.w > 680 - 20) problems.push('字標貼邊無預留');
   if (problems.length) {
     failed++;
     console.log(`  ❌ ${name}\n     ${problems.join('\n     ')}`);

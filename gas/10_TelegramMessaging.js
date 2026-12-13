@@ -120,8 +120,8 @@ function telegramApiPost_(method, payload, props) {
  * 由 callback_query 正規化路徑轉回指令，不新增指令格式。
  * 每列 2 個按鈕；callback_data 上限 64 bytes，主選單項目皆在上限內。
  */
-function telegramInlineKeyboard_() {
-  var actions = (typeof platformMainActions_ === 'function')
+function telegramInlineKeyboard_(actionsOpt) {
+  var actions = (actionsOpt && actionsOpt.length > 0) ? actionsOpt : (typeof platformMainActions_ === 'function')
     ? platformMainActions_()
     : [
       { id: '今日', title: '今日', payload: '今日' },
@@ -168,7 +168,7 @@ function sendTelegramText(chatId, text, props, withKeyboard) {
   for (var i = 0; i < chunks.length; i++) {
     var payload = { chat_id: chatId, text: chunks[i] };
     if (withKeyboard && i === chunks.length - 1) {
-      payload.reply_markup = telegramInlineKeyboard_();
+      payload.reply_markup = telegramInlineKeyboard_(Array.isArray(withKeyboard) ? withKeyboard : null);
     }
     last = telegramApiPost_('sendMessage', payload, props);
     if (!last.success) break;
