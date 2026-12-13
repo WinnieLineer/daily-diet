@@ -249,6 +249,11 @@ function sendAnnouncementBroadcast(testUserId) {
     console.log('📣 正在向全體 LINE 好友發送官方廣播 (Broadcast)...');
     const res = broadcastFlexMessage(flexMsg, token);
     console.log('📊 廣播執行結果：', JSON.stringify(res));
+    // 送出後再查額度，數字才包含本次廣播的扣減
+    if (typeof getLineQuotaInfo === 'function') {
+      const quotaData = getLineQuotaInfo(token);
+      console.log(`📊 本月發送額度：已用 ${quotaData.usedMessages} / 總額度 ${quotaData.totalQuota}`);
+    }
     if (res.success) {
       console.log('🎉 恭喜！官方更新公告已成功推播給所有好友！');
     } else {
@@ -283,3 +288,31 @@ function checkLineMessageQuota() {
   }
 }
 
+
+/**
+ * 📢 道歉卡全員廣播（2026-12-14 誤發舊公告，Winnie 已核准文案與預覽）
+ * 只能從 GAS 編輯器 / clasp run 以擁有者身分執行，不經 webhook。
+ * Prop 守衛確保只送一次；結果不明時先查日誌與額度，不要重跑。
+ */
+function sendApologyBroadcastOnce() {
+  const props = PropertiesService.getScriptProperties();
+  const guardKey = 'APOLOGY_BROADCAST_20261214';
+  const existing = props.getProperty(guardKey);
+  if (existing) {
+    return JSON.stringify({ status: 'already_sent_or_attempted', guard: existing });
+  }
+  const token = props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') || props.getProperty('CHANNEL_ACCESS_TOKEN');
+  if (!token) return JSON.stringify({ status: 'error', message: '找不到 LINE token' });
+  props.setProperty(guardKey, 'attempted:' + new Date().toISOString());
+  const bRes = broadcastFlexMessage(generateApologyFlex(), token);
+  const quotaData = getLineQuotaInfo(token);
+  const result = {
+    status: bRes.success ? 'ok' : 'error',
+    httpCode: bRes.code || null,
+    sentAt: new Date().toISOString(),
+    quota: quotaData
+  };
+  props.setProperty(guardKey, (bRes.success ? 'sent:' : 'failed:') + result.sentAt);
+  recordSystemLog('道歉卡廣播', 'admin', 'sendApologyBroadcastOnce', JSON.stringify(result), bRes.success ? '道歉卡廣播成功' : '道歉卡廣播失敗', '管理員');
+  return JSON.stringify(result);
+}

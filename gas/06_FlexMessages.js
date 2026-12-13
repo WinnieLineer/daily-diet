@@ -7662,3 +7662,102 @@ function generateNextMealRecommendationFlex(recData, stats, goals, liffId, userG
     }
   };
 }
+
+/** 道歉卡（2026-12-14 誤發舊公告，Winnie 核准文案與預覽） */
+function generateApologyFlex() {
+  return {
+  "altText": "🐼 早安，熊貓教練先跟大家說聲抱歉",
+  "contents": {
+    "body": {
+      "backgroundColor": "#FFFFFF",
+      "borderColor": "#000000",
+      "borderWidth": "3px",
+      "contents": [
+        {
+          "backgroundColor": "#FFD11A",
+          "borderColor": "#000000",
+          "borderWidth": "2px",
+          "contents": [
+            {
+              "color": "#000000",
+              "size": "lg",
+              "text": "🐼 早安，熊貓教練先跟大家說聲抱歉",
+              "type": "text",
+              "weight": "bold",
+              "wrap": true
+            }
+          ],
+          "cornerRadius": "14px",
+          "layout": "vertical",
+          "paddingAll": "12px",
+          "type": "box"
+        },
+        {
+          "color": "#333333",
+          "size": "md",
+          "text": "禮拜一早上這麼早，系統維護時不小心誤發了一張舊公告，打擾大家了，真的很不好意思。問題已經修好，不會再發生。",
+          "type": "text",
+          "wrap": true
+        },
+        {
+          "color": "#333333",
+          "size": "md",
+          "text": "既然都醒了，不如一起把這週開個好頭 ☀️ 吃早餐前拍張照傳給我，或打一句「早餐吃什麼」，我幫你算熱量和蛋白質，陪你把今天的第一餐記下來。",
+          "type": "text",
+          "wrap": true
+        },
+        {
+          "color": "#333333",
+          "size": "md",
+          "text": "新的一週，我們一起吃得剛剛好 💛",
+          "type": "text",
+          "wrap": true
+        }
+      ],
+      "cornerRadius": "20px",
+      "layout": "vertical",
+      "paddingAll": "20px",
+      "spacing": "lg",
+      "type": "box"
+    },
+    "footer": {
+      "contents": [
+        {
+          "action": {
+            "label": "🍽️ 記錄早餐",
+            "text": "記錄早餐",
+            "type": "message"
+          },
+          "color": "#FFD11A",
+          "height": "sm",
+          "style": "primary",
+          "type": "button"
+        },
+        {
+          "action": {
+            "label": "接下來吃什麼",
+            "text": "接下來吃什麼",
+            "type": "message"
+          },
+          "height": "sm",
+          "style": "secondary",
+          "type": "button"
+        }
+      ],
+      "layout": "vertical",
+      "spacing": "sm",
+      "type": "box"
+    },
+    "styles": {
+      "body": {
+        "backgroundColor": "#FFF8E7"
+      },
+      "footer": {
+        "backgroundColor": "#FFF8E7"
+      }
+    },
+    "type": "bubble"
+  },
+  "type": "flex"
+};
+}

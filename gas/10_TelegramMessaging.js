@@ -135,10 +135,14 @@ function telegramInlineKeyboard_(actionsOpt) {
     for (var j = i; j < Math.min(i + 2, actions.length); j++) {
       // callback_data 上限 64 bytes；中文每字 3 bytes，主選單最長的
       // 「建議吃什麼」為 15 bytes，安全範圍內。
-      row.push({
-        text: String(actions[j].title || '').slice(0, 30),
-        callback_data: String(actions[j].payload || actions[j].title || '').slice(0, 60)
-      });
+      if (actions[j].url) {
+        row.push({ text: String(actions[j].title || '').slice(0, 30), url: String(actions[j].url) });
+      } else {
+        row.push({
+          text: String(actions[j].title || '').slice(0, 30),
+          callback_data: String(actions[j].payload || actions[j].title || '').slice(0, 60)
+        });
+      }
     }
     rows.push(row);
   }

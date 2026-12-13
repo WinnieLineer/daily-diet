@@ -391,16 +391,18 @@ function sendOtpToAdmin(otpCode, configuredUser, props) {
   // 是否顯示卡片由 Gmail 決定，此格式只是提高偵測成功率。
   const timeStr = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
   const subject = `Daily Diet verification code: ${otpCode}`;
-  const textBody = `Your Daily Diet verification code is:\n\n${otpCode}\n\n` +
-    `後台登入一次性驗證碼如上，五分鐘內有效。\n` +
-    `This code expires in five minutes. Do not share it with anyone.\n\n` +
+  // 第一行即完整易解析句（code 連續不拆字），提高 Gmail 自動擷取 Copy code 的機會。
+  const textBody = `Your Daily Diet verification code is ${otpCode}.\n\n` +
+    `This code expires in five minutes. Do not share it with anyone.\n` +
+    `If you did not request this code, ignore this email and check your admin password.\n\n` +
+    `後台登入一次性驗證碼如上，五分鐘內有效，請勿分享給任何人。\n` +
     `若非您本人操作，代表管理員密碼可能已洩露，請立即檢查。`;
 
   const htmlBody = `
-<script type="application/ld+json">
-{"@context":"http://schema.org","@type":"EmailMessage","description":"Daily Diet verification code ${otpCode}"}
-</script>
 <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 2px solid #000000; border-radius: 16px; background-color: #ffffff; box-shadow: 4px 4px 0px #000000;">
+  <p style="font-size: 15px; color: #18181b; line-height: 1.6; margin: 0 0 16px;">
+    Your Daily Diet verification code is <strong>${otpCode}</strong>.
+  </p>
   <div style="display: inline-block; padding: 4px 10px; background-color: #2563EB; color: #ffffff; font-size: 11px; font-weight: 800; border-radius: 6px; letter-spacing: 1px;">
     2FA SECURITY NOTICE
   </div>
@@ -422,7 +424,7 @@ function sendOtpToAdmin(otpCode, configuredUser, props) {
     ⚠️ <strong>安全提示</strong>：此驗證碼僅供管理員 Winnie 登入使用。若非您本人發起，請儘速確認密碼安全。
   </div>
   <p style="font-size: 11px; color: #A1A1AA; margin-top: 20px; text-align: center;">
-    此為 Daily-Diet 系統自動發送之安全通知 (auto-message@winnie-lin.space)，請勿直接回覆。
+    此為 Daily-Diet 系統自動發送之安全通知，請勿直接回覆。
   </p>
 </div>`;
 
@@ -734,6 +736,44 @@ function mintWebAiTokenResponse_(props) {
   }
 }
 
+/**
+* 🔐 管理員免 OTP 登入：兌換 LINE 監控卡的一次性 token（5 分鐘、單次使用）。
+* doGet / doPost 共用——前端以 POST 送 {action:'redeemAdminLoginToken'}，
+* 先前只有 doGet 有此分支，POST 落入一般流程導致永遠停在登入頁。
+* token 只存 hash 於 CacheService，兌換成功立即失效；失敗有次數上限。
+*/
+function redeemAdminLoginTokenResponse_(incomingRaw, props) {
+  const cache = CacheService.getScriptCache();
+  const failKey = 'ADMIN_LOGIN_TOKEN_FAIL';
+  if (Number(cache.get(failKey) || 0) >= 10) {
+    return ContentService.createTextOutput(JSON.stringify({ status: 'error', code: 'RATE_LIMIT', message: '嘗試次數過多，請稍後再試' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  const incoming = String(incomingRaw || '').trim();
+  const tokenKey = incoming && typeof platformHashKey_ === 'function'
+    ? 'ADMIN_LOGIN_TOKEN_' + platformHashKey_(incoming) : '';
+  const valid = tokenKey && cache.get(tokenKey);
+  if (!valid) {
+    cache.put(failKey, String(Number(cache.get(failKey) || 0) + 1), 600);
+    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '登入連結已失效，請在 LINE 重新傳「監控」取得新連結' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  cache.remove(tokenKey); // 一次性：兌換成功立即失效
+  cache.remove(failKey);
+  const configuredPass = props.getProperty('MAINTAINER_PASS') || props.getProperty('MAINTAINER_PASSWORD');
+  const configuredUser = (props.getProperty('MAINTAINER_USER') || 'Winnie').trim();
+  if (!configuredPass) {
+    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '維護者密碼尚未設定' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  recordSystemLog('管理員登入', 'admin', 'LINE 監控卡免 OTP 登入', '', '一次性 token 兌換成功');
+  return ContentService.createTextOutput(JSON.stringify({
+    status: 'ok', authenticated: true,
+    token: generateSessionToken(configuredUser, configuredPass, 0),
+    userName: configuredUser
+  })).setMimeType(ContentService.MimeType.JSON);
+}
+
 function doGet(e) {
   try {
     const action = e?.parameter?.action;
@@ -1028,38 +1068,9 @@ function doGet(e) {
       }
     }
 
-    // 1. 查詢/綁定個人 Gist ID
-    // 🔐 管理員免 OTP 登入：兌換 LINE 監控卡的一次性 token（5 分鐘、單次使用）
+    // 🔐 管理員免 OTP 登入（GET 備援；前端主要用 POST，見 doPost 同名分支）
     if (action === 'redeemAdminLoginToken') {
-      const cache = CacheService.getScriptCache();
-      const failKey = 'ADMIN_LOGIN_TOKEN_FAIL';
-      if (Number(cache.get(failKey) || 0) >= 10) {
-        return ContentService.createTextOutput(JSON.stringify({ status: 'error', code: 'RATE_LIMIT', message: '嘗試次數過多，請稍後再試' }))
-          .setMimeType(ContentService.MimeType.JSON);
-      }
-      const incoming = String(data?.adminToken || e?.parameter?.adminToken || '').trim();
-      const tokenKey = incoming && typeof platformHashKey_ === 'function'
-        ? 'ADMIN_LOGIN_TOKEN_' + platformHashKey_(incoming) : '';
-      const valid = tokenKey && cache.get(tokenKey);
-      if (!valid) {
-        cache.put(failKey, String(Number(cache.get(failKey) || 0) + 1), 600);
-        return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '登入連結已失效，請在 LINE 重新傳「監控」取得新連結' }))
-          .setMimeType(ContentService.MimeType.JSON);
-      }
-      cache.remove(tokenKey); // 一次性：兌換成功立即失效
-      cache.remove(failKey);
-      const configuredPass2 = props.getProperty('MAINTAINER_PASS') || props.getProperty('MAINTAINER_PASSWORD');
-      const configuredUser2 = (props.getProperty('MAINTAINER_USER') || 'Winnie').trim();
-      if (!configuredPass2) {
-        return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '維護者密碼尚未設定' }))
-          .setMimeType(ContentService.MimeType.JSON);
-      }
-      recordSystemLog('管理員登入', 'admin', 'LINE 監控卡免 OTP 登入', '', '一次性 token 兌換成功');
-      return ContentService.createTextOutput(JSON.stringify({
-        status: 'ok', authenticated: true,
-        token: generateSessionToken(configuredUser2, configuredPass2, 0),
-        userName: configuredUser2
-      })).setMimeType(ContentService.MimeType.JSON);
+      return redeemAdminLoginTokenResponse_(e?.parameter?.adminToken, props);
     }
 
     if (action === 'generateBindCode' && userId && !isGenericUserId(userId)) {
@@ -1419,7 +1430,16 @@ function doGet(e) {
       const customText = (e?.parameter?.message || e?.parameter?.text || '').trim();
 
       let res;
-      if (messageType === 'text' && customText) {
+      if (messageType === 'apology') {
+        const apologyFlex = generateApologyFlex();
+        if (targetUser && targetUser.startsWith('U')) {
+          pushFlexMessage(targetUser, apologyFlex, token, props);
+          res = { status: 'ok', type: 'test_push_apology', target: targetUser, message: '已推播道歉卡至指定用戶' };
+        } else {
+          const bRes = broadcastFlexMessage(apologyFlex, token);
+          res = { status: bRes.success ? 'ok' : 'error', type: 'broadcast_apology', details: bRes, message: bRes.success ? '道歉卡已成功廣播！' : '廣播失敗' };
+        }
+      } else if (messageType === 'text' && customText) {
         if (targetUser && targetUser.startsWith('U')) {
           pushTextMessage(targetUser, customText, token, props);
           res = { status: 'ok', type: 'test_push_text', target: targetUser, message: `已成功推播自訂文字訊息至用戶 ${targetUser}` };
@@ -1437,6 +1457,8 @@ function doGet(e) {
           res = { status: bRes.success ? 'ok' : 'error', type: 'broadcast_flex', details: bRes, message: bRes.success ? '全體功能升級公告卡片已成功廣播！' : '廣播失敗' };
         }
       }
+      // 送出後再查額度並附在回應，回報才包含本次推播/廣播的扣減
+      try { res.quota = getLineQuotaInfo(token); } catch (quotaErr) { /* 額度查詢失敗不影響廣播結果 */ }
       recordSystemLog('管理員推播公告', 'admin', action, JSON.stringify(res), `執行 LINE ${res.type}`, '管理員');
       return ContentService.createTextOutput(JSON.stringify(res))
         .setMimeType(ContentService.MimeType.JSON);
@@ -1824,6 +1846,12 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 🔐 0.12 管理員免 OTP 登入兌換 (POST；前端 LogMonitorDashboard 以 POST 送，
+    // 先前只有 doGet 有此分支，導致 LINE 按鈕點開永遠停在登入頁)
+    if (action === 'redeemAdminLoginToken') {
+      return redeemAdminLoginTokenResponse_(data?.adminToken || e?.parameter?.adminToken, props);
+    }
+
     // 🎫 0.15 Web AI 短效權杖索取 (POST 支援；與 doGet 的 mintWebAiToken
     // 分支相同，前端主要用 GET，此處備援 POST 呼叫；見 mintWebAiTokenResponse_)
     if (action === 'mintWebAiToken') {
@@ -1832,7 +1860,11 @@ function doPost(e) {
 
     // 📢 0.2 管理員測試推播維護公告 (僅推播至指定管理員帳號，絕不外流)
     if (action === 'testAnnouncementPush') {
-      const targetUser = (data?.userId || e?.parameter?.userId || props.getProperty('ADMIN_LINE_USER_ID') || 'U1f5434ad962dfd74e5223a8dfc497c66').trim();
+      if (!verifyAdminAccess(e, props, data)) {
+        return ContentService.createTextOutput(JSON.stringify({ status: 'error', code: 'UNAUTHORIZED', message: 'Forbidden: Unauthorized maintainer access' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      const targetUser = (data?.userId || e?.parameter?.userId || props.getProperty('ADMIN_LINE_USER_ID') || '').trim();
       if (!targetUser || !targetUser.startsWith('U')) {
         return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '無效的 LINE User ID' }))
           .setMimeType(ContentService.MimeType.JSON);
@@ -1892,19 +1924,23 @@ function doPost(e) {
 
     // 📢 0.25 一鍵正式全員廣播維護與更新公告 (Broadcast to all LINE friends)
     if (action === 'broadcastAnnouncementOfficial') {
+      if (!verifyAdminAccess(e, props, data)) {
+        return ContentService.createTextOutput(JSON.stringify({ status: 'error', code: 'UNAUTHORIZED', message: 'Forbidden: Unauthorized maintainer access' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
       const flexMsg = generateFeatureAnnouncementFlex('all_users', LIFF_ID, '', props, 'zh');
       if (flexMsg.altText && flexMsg.altText.length > 400) {
         flexMsg.altText = flexMsg.altText.slice(0, 397) + '...';
       }
 
-      // 檢查本月配額
-      const quotaData = getLineQuotaInfo(CHANNEL_ACCESS_TOKEN);
-
       // 執行 LINE 官方全員廣播 (Broadcast API)
       const bRes = broadcastFlexMessage(flexMsg, CHANNEL_ACCESS_TOKEN);
 
+      // 送出後再查本月配額，回報數字才包含本次廣播的扣減
+      const quotaData = getLineQuotaInfo(CHANNEL_ACCESS_TOKEN);
+
       // 同步回報結果至管理員個人 LINE
-      const adminId = props.getProperty('ADMIN_LINE_USER_ID') || 'U1f5434ad962dfd74e5223a8dfc497c66';
+      const adminId = props.getProperty('ADMIN_LINE_USER_ID') || '';
       if (adminId && adminId.startsWith('U')) {
         try {
           const reportText = bRes.success 
@@ -2185,7 +2221,16 @@ function doPost(e) {
       const customText = (data?.message || data?.text || e?.parameter?.message || e?.parameter?.text || '').trim();
 
       let res;
-      if (messageType === 'text' && customText) {
+      if (messageType === 'apology') {
+        const apologyFlex = generateApologyFlex();
+        if (targetUser && targetUser.startsWith('U')) {
+          pushFlexMessage(targetUser, apologyFlex, token, props);
+          res = { status: 'ok', type: 'test_push_apology', target: targetUser, message: '已推播道歉卡至指定用戶' };
+        } else {
+          const bRes = broadcastFlexMessage(apologyFlex, token);
+          res = { status: bRes.success ? 'ok' : 'error', type: 'broadcast_apology', details: bRes, message: bRes.success ? '道歉卡已成功廣播！' : '廣播失敗' };
+        }
+      } else if (messageType === 'text' && customText) {
         if (targetUser && targetUser.startsWith('U')) {
           pushTextMessage(targetUser, customText, token, props);
           res = { status: 'ok', type: 'test_push_text', target: targetUser, message: `已成功推播自訂文字訊息至用戶 ${targetUser}` };
@@ -2203,6 +2248,8 @@ function doPost(e) {
           res = { status: bRes.success ? 'ok' : 'error', type: 'broadcast_flex', details: bRes, message: bRes.success ? '全體功能升級公告卡片已成功廣播！' : '廣播失敗' };
         }
       }
+      // 送出後再查額度並附在回應，回報才包含本次推播/廣播的扣減
+      try { res.quota = getLineQuotaInfo(token); } catch (quotaErr) { /* 額度查詢失敗不影響廣播結果 */ }
       recordSystemLog('管理員推播公告', 'admin', action, JSON.stringify(res), `執行 LINE ${res.type}`, '管理員');
       return ContentService.createTextOutput(JSON.stringify(res))
         .setMimeType(ContentService.MimeType.JSON);
@@ -2715,8 +2762,9 @@ function doPost(e) {
         pendingMarkTtlSec = isFollowFallback ? 60 : LINE_DEDUP_TTL_SEC;
       }
 
+      if (typeof touchUserActivity_ === 'function') touchUserActivity_(lineUserId, props);
       console.log(`\n========================================`);
-      console.log(`📩 [LINE 事件收到] 用戶 ID: ${userId} | 類型: ${event.type}`);
+      console.log(`📩 [LINE 事件收到] 用戶: ${typeof adminMaskId_ === 'function' ? adminMaskId_(lineUserId) : '••••'} | 類型: ${event.type}`);
 
       // 🌟 強制依語系綁定正確圖文選單 (突破 LINE App 本地快取)
       if (lineUserId && lineUserId.startsWith('U') && lineUserId.length >= 20) {
@@ -2767,10 +2815,10 @@ function doPost(e) {
 
       // 👑 自動識別並快取系統管理員 LINE ID (唯一限定末尾 497c66 之 Winnie Lin)
       const adminSuffix = (typeof MASTER_ADMIN_LINE_SUFFIX !== 'undefined' && MASTER_ADMIN_LINE_SUFFIX) || '497c66';
-      if (userId && userId.endsWith(adminSuffix)) {
-        if (props.getProperty('ADMIN_LINE_USER_ID') !== userId) {
-          props.setProperty('ADMIN_LINE_USER_ID', userId);
-          console.log(`👑 [管理員識別] 已自動鎖定唯一 ADMIN_LINE_USER_ID = ${userId}`);
+      if (lineUserId && lineUserId.endsWith(adminSuffix)) {
+        if (!props.getProperty('ADMIN_LINE_USER_ID')) {
+          props.setProperty('ADMIN_LINE_USER_ID', lineUserId);
+          console.log('👑 [管理員識別] 已自動鎖定 ADMIN_LINE_USER_ID（遮罩 ' + (typeof adminMaskId_ === 'function' ? adminMaskId_(lineUserId) : '••••') + '）');
         }
       }
 
@@ -3736,31 +3784,67 @@ function doPost(e) {
             continue;
           }
 
-          // 🛠️ 管理員監控（僅管理員；非管理員走一般流程，不回傳管理資料）
-          if ((userText === '監控' || userText.toLowerCase() === '/monitor' || userText.toLowerCase() === 'monitor') &&
-              !(typeof isAdminIdentity_ === 'function' && isAdminIdentity_(lineUserId, userId, props))) {
-            // 非管理員：不回傳統計 / token、不確認功能存在，僅記錄並走一般流程
-            recordSystemLog('管理員監控', lineUserId, userText, '', '非管理員嘗試監控，已拒絕（未回傳任何管理資料）');
+          // 🛠️ 管理員監控 / 用戶清單（僅管理員；非管理員看不到統計、清單或後台按鈕）
+          const adminCmd = (typeof parseAdminCommand_ === 'function') ? parseAdminCommand_(userText) : null;
+          if (adminCmd && !(typeof isAdminIdentity_ === 'function' && isAdminIdentity_(lineUserId, userId, props))) {
+            recordSystemLog('管理員監控', typeof adminMaskId_ === 'function' ? adminMaskId_(lineUserId) : '••••', adminCmd.type, '', '非管理員嘗試監控，已安全攔截（未回傳管理資料/後台入口、未記錄餐點）');
+            replyTextMessage(replyToken, '這個指令僅供管理員使用，不會記錄餐點。傳「功能選單」可以看一般功能。', CHANNEL_ACCESS_TOKEN, lineUserId, props);
+            continue;
           }
-          if ((userText === '監控' || userText.toLowerCase() === '/monitor' || userText.toLowerCase() === 'monitor') &&
-              typeof isAdminIdentity_ === 'function' && isAdminIdentity_(lineUserId, userId, props)) {
-            const stats = buildAdminMonitorStats_(props);
-            recordSystemLog('管理員監控', lineUserId, userText, '', '回傳監控卡片');
-            const monitorFlex = {
-              type: 'bubble',
-              header: { type: 'box', layout: 'vertical', backgroundColor: '#FDE047', contents: [
-                { type: 'text', text: '🛠️ 系統監控 · ' + stats.date, weight: 'bold', size: 'lg', color: '#18181B' }
-              ]},
-              body: { type: 'box', layout: 'vertical', spacing: 'sm', contents:
-                adminMonitorLines_(stats).map(function (l) {
-                  return { type: 'text', text: l, size: 'sm', color: '#27272A', wrap: true };
-                }) },
-              footer: { type: 'box', layout: 'vertical', contents: [
-                { type: 'button', style: 'primary', color: '#E11D48',
-                  action: { type: 'uri', label: '開啟完整後台', uri: adminDashboardUrlWithToken_(props) } }
-              ]}
-            };
-            replyFlexMessage(replyToken, monitorFlex, CHANNEL_ACCESS_TOKEN, lineUserId, props);
+          if (adminCmd && typeof isAdminIdentity_ === 'function' && isAdminIdentity_(lineUserId, userId, props)) {
+            if (adminCmd.type === 'users') {
+              const list = buildAdminUserList_(props, adminCmd.page);
+              recordSystemLog('管理員監控', typeof adminMaskId_ === 'function' ? adminMaskId_(lineUserId) : '••••', 'users', '', '回傳用戶清單第 ' + list.page + ' 頁');
+              const footerButtons = [];
+              if (list.page < list.totalPages) {
+                footerButtons.push({ type: 'button', style: 'secondary', height: 'sm',
+                  action: { type: 'message', label: '下一頁', text: '用戶清單 ' + (list.page + 1) } });
+              }
+              footerButtons.push({ type: 'button', style: 'secondary', height: 'sm',
+                action: { type: 'message', label: '🛠️ 監控', text: '監控' } });
+              footerButtons.push({ type: 'button', style: 'primary', color: '#E11D48', height: 'sm',
+                action: { type: 'uri', label: '開啟完整後台', uri: adminDashboardUrlWithToken_(props) } });
+              const usersFlex = {
+                type: 'flex',
+                altText: 'Daily Diet 用戶清單',
+                contents: {
+                type: 'bubble',
+                header: { type: 'box', layout: 'vertical', backgroundColor: '#FDE047', contents: [
+                  { type: 'text', text: '👥 用戶清單 · ' + list.page + '/' + list.totalPages, weight: 'bold', size: 'lg', color: '#18181B' }
+                ]},
+                body: { type: 'box', layout: 'vertical', spacing: 'sm', contents:
+                  adminUserListText_(list).split('\n').map(function (l) {
+                    return { type: 'text', text: l, size: 'sm', color: '#27272A', wrap: true };
+                  }) },
+                footer: { type: 'box', layout: 'vertical', spacing: 'sm', contents: footerButtons }
+                }
+              };
+              replyFlexMessage(replyToken, usersFlex, CHANNEL_ACCESS_TOKEN, lineUserId, props);
+            } else {
+              const stats = buildAdminMonitorStats_(props);
+              recordSystemLog('管理員監控', typeof adminMaskId_ === 'function' ? adminMaskId_(lineUserId) : '••••', 'monitor', '', '回傳監控卡片');
+              const monitorFlex = {
+                type: 'flex',
+                altText: 'Daily Diet 系統監控',
+                contents: {
+                type: 'bubble',
+                header: { type: 'box', layout: 'vertical', backgroundColor: '#FDE047', contents: [
+                  { type: 'text', text: '🛠️ 系統監控 · ' + stats.date, weight: 'bold', size: 'lg', color: '#18181B' }
+                ]},
+                body: { type: 'box', layout: 'vertical', spacing: 'sm', contents:
+                  adminMonitorLines_(stats).map(function (l) {
+                    return { type: 'text', text: l, size: 'sm', color: '#27272A', wrap: true };
+                  }) },
+                footer: { type: 'box', layout: 'vertical', spacing: 'sm', contents: [
+                  { type: 'button', style: 'secondary', height: 'sm',
+                    action: { type: 'message', label: '👥 用戶清單', text: '用戶清單' } },
+                  { type: 'button', style: 'primary', color: '#E11D48', height: 'sm',
+                    action: { type: 'uri', label: '開啟完整後台', uri: adminDashboardUrlWithToken_(props) } }
+                ]}
+                }
+              };
+              replyFlexMessage(replyToken, monitorFlex, CHANNEL_ACCESS_TOKEN, lineUserId, props);
+            }
             continue;
           }
 

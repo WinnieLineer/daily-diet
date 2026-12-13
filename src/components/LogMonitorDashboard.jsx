@@ -387,8 +387,8 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
   // 📢 LINE Official Broadcast & Push States (Encrypted Auth)
   const [showLineBroadcastModal, setShowLineBroadcastModal] = useState(false);
   const [broadcastTarget, setBroadcastTarget] = useState('TEST'); // 'TEST' | 'ALL'
-  const [testTargetUserId, setTestTargetUserId] = useState('U1f5434ad962dfd74e5223a8dfc497c66'); // Winnie's admin LINE ID
-  const [broadcastType, setBroadcastType] = useState('FLEX'); // 'FLEX' | 'TEXT'
+  const [testTargetUserId, setTestTargetUserId] = useState(''); // 目標 LINE ID 由管理員手動填入，不硬編碼完整 ID
+  const [broadcastType, setBroadcastType] = useState('FLEX'); // 'FLEX' | 'TEXT' | 'APOLOGY'
   const [customBroadcastText, setCustomBroadcastText] = useState('');
   const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
   const [broadcastResult, setBroadcastResult] = useState(null); // { status, message, details }
@@ -1332,7 +1332,9 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
     
     const typeDesc = broadcastType === 'FLEX'
       ? (isEn ? 'Latest Feature & Fix Announcement (Flex Card)' : '最新版本服務修復與功能升級公告 (Flex 官方卡片)')
-      : (isEn ? `Custom Text: "${customBroadcastText.slice(0, 30)}..."` : `自訂文字訊息: 「${customBroadcastText.slice(0, 30)}...」`);
+      : broadcastType === 'APOLOGY'
+        ? (isEn ? 'Apology Card (Flex): morning mis-sent announcement apology + breakfast reminder' : '道歉卡 (Flex)：清晨誤發舊公告致歉＋早餐記錄邀請')
+        : (isEn ? `Custom Text: "${customBroadcastText.slice(0, 30)}..."` : `自訂文字訊息: 「${customBroadcastText.slice(0, 30)}...」`);
 
     if (broadcastType === 'TEXT' && !customBroadcastText.trim()) {
       alert(isEn ? 'Please enter message content!' : '請輸入自訂推播訊息內容！');
@@ -1362,7 +1364,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
       const payload = {
         action: 'broadcastAnnouncement',
         token: activeToken,
-        messageType: broadcastType === 'TEXT' ? 'text' : 'flex',
+        messageType: broadcastType === 'TEXT' ? 'text' : broadcastType === 'APOLOGY' ? 'apology' : 'flex',
         message: customBroadcastText.trim(),
         targetUser: isAll ? '' : testTargetUserId.trim()
       };
@@ -2027,6 +2029,8 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                         <input
                           ref={otpInputRef}
                           type="text"
+                          name="otp"
+                          autoComplete="one-time-code"
                           inputMode="numeric"
                           pattern="[0-9]*"
                           maxLength={6}
@@ -4113,10 +4117,10 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                       <span>{isEn ? 'Target LINE User ID:' : '目標 LINE 用戶識別碼 (User ID)：'}</span>
                       <button
                         type="button"
-                        onClick={() => setTestTargetUserId('U1f5434ad962dfd74e5223a8dfc497c66')}
+                        onClick={() => setTestTargetUserId('')}
                         className="text-[10px] text-emerald-600 hover:underline"
                       >
-                        {isEn ? 'Fill Admin ID' : '填入管理員預設 ID'}
+                        {isEn ? 'Clear' : '清除'}
                       </button>
                     </div>
                     <input
@@ -4147,7 +4151,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                 <label className="text-xs font-black text-zinc-800 block">
                   {isEn ? '2. Select Message Type' : '2. 選擇推播訊息類型'}
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setBroadcastType('FLEX')}
@@ -4170,14 +4174,31 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                   >
                     💬 {isEn ? 'Custom Text Message' : '自訂文字訊息 (Text)'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastType('APOLOGY')}
+                    className={`p-2.5 rounded-2xl border-2 border-black text-center text-xs font-black transition-all ${
+                      broadcastType === 'APOLOGY'
+                        ? 'bg-zinc-900 text-white shadow-neo-xs'
+                        : 'bg-white text-zinc-700 hover:bg-zinc-100'
+                    }`}
+                  >
+                    🐼 {isEn ? 'Apology Card (Flex)' : '道歉卡 (Flex)'}
+                  </button>
                 </div>
 
                 {/* Content preview or input */}
                 {broadcastType === 'FLEX' ? (
                   <div className="p-3 bg-amber-50 border-2 border-amber-300 rounded-2xl text-[11px] font-bold text-amber-900">
-                    💡 {isEn 
-                      ? 'Will send the refined Official Feature Announcement Flex Message with rich card formatting and quick navigation buttons.' 
+                    💡 {isEn
+                      ? 'Will send the refined Official Feature Announcement Flex Message with rich card formatting and quick navigation buttons.'
                       : '將自動發送精美排版之「最新服務修復與功能升級公告」Flex 官方互動卡片，不包含舊版歷史雜訊。'}
+                  </div>
+                ) : broadcastType === 'APOLOGY' ? (
+                  <div className="p-3 bg-rose-50 border-2 border-rose-300 rounded-2xl text-[11px] font-bold text-rose-900 leading-relaxed">
+                    🐼 {isEn
+                      ? 'Will send the apology Flex card: apologizes for the early-morning mis-sent old announcement, notes it is fixed, and invites users to record breakfast (buttons: Record Breakfast / What to eat next).'
+                      : '將發送道歉卡：「🐼 早安，熊貓教練先跟大家說聲抱歉」——為禮拜一清晨誤發舊公告致歉、說明已修好，並邀請大家記錄早餐（按鈕：🍽️ 記錄早餐／接下來吃什麼）。'}
                   </div>
                 ) : (
                   <div className="space-y-1.5 pt-1">

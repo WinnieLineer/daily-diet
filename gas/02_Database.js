@@ -2130,6 +2130,11 @@ function recordSystemLog(type, userId, input, aiResult, output, userName, extra)
       }
     }
 
+    // 未來活動 firstSeen/lastSeen（節流寫入；遮罩 ID 與系統帳號會被略過）
+    if (typeof touchUserActivity_ === 'function' && userId && String(userId).indexOf('••••') !== 0) {
+      touchUserActivity_(userId, props);
+    }
+
     // 決定來源通道 (LINE 智慧助理 vs Web 飲食管家 vs 系統服務)
     const isWebAction = type.startsWith('Web') || (extra && extra.source === 'Web');
     const isLineAction = !isWebAction && (

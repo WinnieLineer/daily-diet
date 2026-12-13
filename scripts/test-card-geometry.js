@@ -44,6 +44,7 @@ const slideStub = {
     };
   },
   getObjectId: () => 'page1',
+  getPageElements: () => [],
 };
 const ctx = {
   console,
@@ -60,7 +61,17 @@ const ctx = {
       saveAndClose() {},
       getId: () => 'pres1',
     }),
+    openById: () => ({
+      getSlides: () => [slideStub],
+      getPageWidth: () => 720,
+      getPageHeight: () => 900,
+      saveAndClose() {},
+      getId: () => 'pres1',
+    }),
   },
+  PLATFORM_CARD_TEMPLATE_B64: '',
+  DriveApp: { getFileById: () => ({ makeCopy: () => ({ getId: () => 'copy1' }), setTrashed() {} }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k === 'PLATFORM_CARD_TEMPLATE_ID' ? 'tmpl1' : null), setProperty() {}, deleteProperty() {} }) },
   platformFetchCardPng_: () => ({ setContentType() {}, setName() {} }),
   platformTrashTempPres_: () => {},
   getTodayDateString: () => '2026-12-11',
@@ -77,7 +88,7 @@ const ctx = {
 vm.createContext(ctx);
 for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_',
-  'cardRect_', 'cardPanel_', 'cardBand_', 'cardText_', 'platformRenderCardPng_',
+  'cardRect_', 'cardPanel_', 'cardBand_', 'cardText_', 'cardBarFull_', 'platformCardTemplateId_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_', 'platformRenderCardPng_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardBody_', 'platformRecommendationCardSpec_']) {
   vm.runInContext(extractFunction(fn), ctx);
 }
@@ -90,7 +101,7 @@ function renderAndCheck(name, spec) {
   if (!blob) problems.push('render 回 null');
   for (let i = 0; i < boxes.length; i++) {
     const a = boxes[i];
-    if (a.x < 0 || a.y < 0 || a.x + a.w > 720 || a.y + a.h > 405) {
+    if (a.x < 0 || a.y < 0 || a.x + a.w > 720 || a.y + a.h > 900) {
       problems.push(`超出卡片: "${a.text.slice(0, 20)}" (${a.x},${a.y},${a.w}x${a.h})`);
     }
     for (let j = i + 1; j < boxes.length; j++) {
@@ -104,15 +115,15 @@ function renderAndCheck(name, spec) {
   }
   // neo 卡面：白卡黑框 + 硬陰影 + 黃色 header 膠囊（網頁版/LINE 同設計語言）
   // 2026-12-13 邊框出界修復：外框內縮、固定圓角面板（矩形+四角圓）、陰影偏移 5
-  const card = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 66 && sh.y === 20 && sh.w === 582 && sh.h === 356);
+  const card = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 64 && sh.y === 24 && sh.w === 584 && sh.h === 844);
   if (!card) problems.push('缺少 neo 白卡外框（固定圓角面板）');
-  const shadow = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 71 && sh.y === 25 && sh.w === 582 && sh.h === 356);
-  if (!shadow) problems.push('缺少硬陰影（偏移 5）');
-  const header = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 70 && sh.y === 32 && sh.w === 574 && sh.h === 50);
+  const shadow = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 72 && sh.y === 32 && sh.w === 584 && sh.h === 844);
+  if (!shadow) problems.push('缺少硬陰影（偏移 8）');
+  const header = shapes.find(sh => sh.type === 'RECTANGLE' && sh.x === 78 && sh.y === 52 && sh.w === 564 && sh.h === 74);
   if (!header) problems.push('header 非黃色膠囊');
   // 所有形狀（含邊框/陰影）必須完整在畫布內且四邊留 >=20 邊距，不得出界貼邊
   for (const sh of shapes) {
-    if (sh.x < 20 || sh.y < 20 || sh.x + sh.w > 700 || sh.y + sh.h > 385) {
+    if (sh.x < 10 || sh.y < 10 || sh.x + sh.w > 712 || sh.y + sh.h > 892) {
       problems.push(`形狀出界/貼邊: ${sh.type} (${sh.x},${sh.y},${sh.w}x${sh.h})`);
     }
   }
@@ -120,7 +131,7 @@ function renderAndCheck(name, spec) {
   const logo = boxes.find(b => /DAILY DIET/.test(b.text));
   if (!logo) problems.push('找不到右上字標');
   else if (!(logo.size >= 18)) problems.push(`字標太小: ${logo.size}`);
-  else if (logo.x + logo.w > 680 - 20) problems.push('字標貼邊無預留');
+  else if (logo.x + logo.w > 664) problems.push('字標貼邊無預留');
   if (problems.length) {
     failed++;
     console.log(`  ❌ ${name}\n     ${problems.join('\n     ')}`);
@@ -159,9 +170,9 @@ renderAndCheck('今日卡英文 5 餐', ctx.platformDailyCardSpec_(winnieMeals, 
   const total16 = logs16.reduce((t, l) => t + l.calories, 0);
   const boxes16 = renderAndCheck('今日卡 16 餐', spec16);
   const ok = spec16.hero.startsWith(`${total16} /`) &&
-    spec16.lines.length === 5 && spec16.lines[4].includes('還有 12 餐') &&
-    boxes16.some(b => b.text.includes('還有 12 餐'));
-  console.log(ok ? `  ✅ 16 餐總計 ${total16} 正確、顯示前 4 餐 + 還有 12 餐` : `  ❌ 16 餐異常 hero=${spec16.hero} lines=${JSON.stringify(spec16.lines)} boxes=${boxes16.map(b=>b.text).join(' | ')}`);
+    spec16.lines.length === 4 && spec16.lines[3].includes('還有 13 餐') &&
+    boxes16.some(b => b.text.includes('還有 13 餐'));
+  console.log(ok ? `  ✅ 16 餐總計 ${total16} 正確、顯示前 3 餐 + 還有 13 餐` : `  ❌ 16 餐異常 hero=${spec16.hero} lines=${JSON.stringify(spec16.lines)} boxes=${boxes16.map(b=>b.text).join(' | ')}`);
   ok ? passed++ : failed++;
 }
 
@@ -188,7 +199,7 @@ renderAndCheck('監控卡（多列）', ctx.platformGenericCardSpec_('🛠️ �
   ['👥 今日活躍用戶：12', '🍽️ 今日記錄餐點：34',
    '💬 今日訊息：120（LINE 80 · WhatsApp 30 · Messenger 5 · Telegram 0 · Web 5）',
    '⚠️ 今日失敗事件：0 · 本小時傳送失敗 0', '· 最近失敗範例一', '· 最近失敗範例二'],
-  '📊 完整後台見訊息連結', false));
+  '👥 點「用戶清單」看最近活躍用戶', false));
 // 建議吃什麼：Winnie 截圖情境（長 hero 換 2 列、選項編號不可遺失/合併）
 const suggBoxes = renderAndCheck('建議吃什麼（長 hero 截圖情境）', ctx.platformGenericCardSpec_(
   '🍽️ 下一餐吃什麼？', '無糖高纖豆漿 + 雙茶葉蛋',

@@ -353,12 +353,35 @@ function attachQuickReply(message, userId, props) {
 }
 
 /**
+ * 防呆：裸 bubble/carousel 不是合法 LINE 訊息，必須包裝成 flex message。
+ * 2026-12-14 監控卡曾因此被 LINE 拒絕、fallback 成「飲食紀錄已更新」。
+ */
+function normalizeFlexMessage_(message) {
+  if (message && (message.type === 'bubble' || message.type === 'carousel')) {
+    return {
+      type: 'flex',
+      altText: message.altText || 'Daily Diet 訊息',
+      contents: message
+    };
+  }
+  return message;
+}
+
+function flexFallbackText_(flexMessage) {
+  const messages = Array.isArray(flexMessage) ? flexMessage : [flexMessage];
+  for (const m of messages) {
+    if (m && m.altText) return m.altText;
+  }
+  return 'Daily Diet 訊息';
+}
+
+/**
  * 回覆 LINE Flex 訊息
  */
 function replyFlexMessage(replyToken, flexMessage, accessToken, userId, props) {
   if (!flexMessage) return;
   try {
-    const messages = Array.isArray(flexMessage) ? flexMessage : [flexMessage];
+    const messages = (Array.isArray(flexMessage) ? flexMessage : [flexMessage]).map(normalizeFlexMessage_);
     for (const m of messages) {
       if (m && m.type === 'flex' && m.altText && m.altText.length > 400) {
         m.altText = m.altText.slice(0, 397) + '...';
@@ -384,7 +407,7 @@ function replyFlexMessage(replyToken, flexMessage, accessToken, userId, props) {
       const errBody = res.getContentText();
       console.error(`🚨 [LINE Flex 錯誤] Status: ${code}, Body:`, errBody);
       if (typeof recordSystemLog === 'function') {
-        recordSystemLog('LINE發送失敗', 'line_api', flexMessage.altText || 'Flex卡片', `HTTP ${code}`, errBody);
+        recordSystemLog('LINE發送失敗', 'line_api', flexFallbackText_(flexMessage), `HTTP ${code}`, errBody);
       }
       // 🛡️ 備援機制：若 replyToken 失效（如多事件並發或 Gemini 耗時較長），優先以 Push 主動推播原卡片，確保用戶一定收到卡片！
       if (userId && typeof userId === 'string' && userId.startsWith('U')) {
@@ -404,7 +427,7 @@ function replyFlexMessage(replyToken, flexMessage, accessToken, userId, props) {
           });
           if (pushRes.getResponseCode() !== 200) {
             console.warn("Flex Push 失敗，改用純文字推播降級:", pushRes.getContentText());
-            const fallbackText = (flexMessage && flexMessage.altText) ? flexMessage.altText : '飲食紀錄已更新';
+            const fallbackText = flexFallbackText_(flexMessage);
             UrlFetchApp.fetch("https://api.line.me/v2/bot/message/push", {
               method: "post",
               headers: {
@@ -473,6 +496,7 @@ function replyTextMessage(replyToken, text, accessToken, userId, props, customQu
  */
 function pushFlexMessage(userId, flexMessage, accessToken, props) {
   if (!userId || !accessToken || !flexMessage) return;
+  flexMessage = normalizeFlexMessage_(flexMessage);
   try {
     if (flexMessage.altText && flexMessage.altText.length > 400) {
       flexMessage.altText = flexMessage.altText.slice(0, 397) + '...';
@@ -526,6 +550,7 @@ function pushTextMessage(userId, text, accessToken, props) {
  */
 function broadcastFlexMessage(flexMessage, accessToken) {
   if (!accessToken || !flexMessage) return { success: false, error: 'Missing token or message' };
+  flexMessage = normalizeFlexMessage_(flexMessage);
   try {
     if (flexMessage.altText && flexMessage.altText.length > 400) {
       flexMessage.altText = flexMessage.altText.slice(0, 397) + '...';

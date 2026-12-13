@@ -1,0 +1,15 @@
+import { readFileSync } from 'fs';
+const gas = readFileSync(new URL('../gas/07_Webhook.js', import.meta.url), 'utf8');
+const fe = readFileSync(new URL('../src/components/LogMonitorDashboard.jsx', import.meta.url), 'utf8');
+let pass = 0, fail = 0;
+const t = (name, ok) => { ok ? pass++ : fail++; console.log((ok ? '✓ ' : '✗ ') + name); };
+t('subject has verification code + code', gas.includes('Daily Diet verification code: ${otpCode}'));
+t('text first line full sentence', gas.includes('Your Daily Diet verification code is ${otpCode}.'));
+t('text expiry + ignore hint', gas.includes('expires in five minutes') && gas.includes('ignore this email'));
+t('html top sentence with contiguous code', gas.includes('Your Daily Diet verification code is <strong>${otpCode}</strong>'));
+t('html big code letter-spacing only', gas.includes('letter-spacing: 6px'));
+t('no schema script / mailto-like footer', !gas.includes('application/ld+json') && !gas.includes('auto-message@winnie-lin.space)，請勿'));
+t('frontend autocomplete one-time-code', fe.includes('autoComplete="one-time-code"'));
+t('frontend inputMode numeric', fe.includes('inputMode="numeric"'));
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
