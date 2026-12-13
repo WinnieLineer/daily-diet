@@ -7707,6 +7707,40 @@ function generateApologyFlex() {
           "wrap": true
         },
         {
+          "backgroundColor": "#FFF3D6",
+          "borderColor": "#000000",
+          "borderWidth": "2px",
+          "contents": [
+            {
+              "color": "#000000",
+              "size": "md",
+              "text": "🥚 禮拜一早餐推薦（蛋白質優先）",
+              "type": "text",
+              "weight": "bold",
+              "wrap": true
+            },
+            {
+              "color": "#333333",
+              "size": "sm",
+              "text": "超商組：茶葉蛋 2 顆＋無糖豆漿＋地瓜，約 380 大卡、蛋白質約 22 克，飽足又不昏沉。",
+              "type": "text",
+              "wrap": true
+            },
+            {
+              "color": "#333333",
+              "size": "sm",
+              "text": "早餐店組：里肌蛋吐司去醬＋無糖豆漿，約 450 大卡、蛋白質約 28 克，開啟一週剛剛好。",
+              "type": "text",
+              "wrap": true
+            }
+          ],
+          "cornerRadius": "14px",
+          "layout": "vertical",
+          "paddingAll": "12px",
+          "spacing": "sm",
+          "type": "box"
+        },
+        {
           "color": "#333333",
           "size": "md",
           "text": "新的一週，我們一起吃得剛剛好 💛",

@@ -328,33 +328,17 @@ function sendSystemEmail(to, subject, body, extraOptions, props) {
 }
 
 /**
- * 📨 發送 OTP 動態驗證碼至管理員 LINE 官方帳號與 Email 信箱
+ * 📨 發送 OTP 動態驗證碼至管理員 Email 信箱（2026-12-14 起不再 LINE 推播，節省額度）
  */
 function sendOtpToAdmin(otpCode, configuredUser, props) {
   if (!props) props = PropertiesService.getScriptProperties();
-  const token = props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') || props.getProperty('CHANNEL_ACCESS_TOKEN');
-  const adminLineId = props.getProperty('ADMIN_LINE_USER_ID');
 
   let lineSent = false;
   let emailSent = false;
   const sentAddresses = [];
   const failedAddresses = [];
 
-  // 1. LINE 推播
-  if (adminLineId && token) {
-    try {
-      if (typeof generateAdminOtpFlex === 'function') {
-        const otpFlex = generateAdminOtpFlex(otpCode, 5);
-        pushFlexMessage(adminLineId, otpFlex, token, props);
-      } else {
-        pushTextMessage(adminLineId, `🔐 [Daily-Diet 後台登入驗證碼]\n您的 6 位數驗證碼為：${otpCode}\n有效時間：5 分鐘。\n若非本人操作請儘速檢查密碼！`, token, props);
-      }
-      lineSent = true;
-      console.log(`✅ [Admin OTP] LINE 動態驗證碼已成功推播至管理員 (${adminLineId.slice(-6)})`);
-    } catch (lineErr) {
-      console.warn('⚠️ [Admin OTP] 推播 LINE 失敗:', lineErr);
-    }
-  }
+  // 1. LINE 推播已移除（Winnie 要求節省 LINE 額度，OTP 只寄 email）
 
   // 2. Email 信箱候選名單解析 (多軌直達：GAS 部署帳號、ADMIN_EMAIL、DEVELOPER_EMAIL、maintainer 網域)
   const candidateEmails = [
@@ -457,7 +441,7 @@ function sendOtpToAdmin(otpCode, configuredUser, props) {
   // 2.2 Web3Forms 第三方備援通道 (雙重保險防單點失效)
   // key 未設定時不發送，避免把 OTP 明文送去被拒（getWeb3FormsAccessKey_ 內已 warn）。
   // 安全優化（2026-12-11 審計）：OTP 不再經第三方表單服務 Web3Forms 傳送，
-  // 避免驗證碼明文離開自有通道；LINE 推播 + Email 為主要通道。
+  // 避免驗證碼明文離開自有通道；Email 為唯一通道。
   const web3Key = '';
   if (web3Key) try {
     const web3Res = UrlFetchApp.fetch('https://api.web3forms.com/submit', {
@@ -561,7 +545,7 @@ function handleMaintainerAuthActions(action, paramData, props) {
       cache.put('MAINTAINER_OTP_USER', configuredUser, 300);
       cache.remove(otpFailKey);
 
-      // 發送 OTP 至 LINE 與 Email (多軌直達)
+      // 發送 OTP 至 Email
       const dispatchResult = sendOtpToAdmin(otpCode, configuredUser, props);
       const notifiedList = (dispatchResult.sentAddresses && dispatchResult.sentAddresses.length > 0)
         ? dispatchResult.sentAddresses
@@ -633,7 +617,7 @@ function handleMaintainerAuthActions(action, paramData, props) {
       cache.remove(failKey);
 
       const sessionToken = generateSessionToken(configuredUser, configuredPass, 0) || configuredPass;
-      recordSystemLog('維護者OTP登入', 'Maintainer', 'OTP雙重驗證', '驗證成功', '管理員已通過 LINE/Email OTP 雙重驗證成功登入後台', configuredUser);
+      recordSystemLog('維護者OTP登入', 'Maintainer', 'OTP雙重驗證', '驗證成功', '管理員已通過 Email OTP 雙重驗證成功登入後台', configuredUser);
 
       return {
         status: 'ok',
