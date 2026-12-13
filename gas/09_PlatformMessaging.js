@@ -880,10 +880,10 @@ function cardPanel_(slide, x, y, w, h, r, fill) {
 var parts = [
 [SlidesApp.ShapeType.RECTANGLE, x + r, y, w - 2 * r, h],
 [SlidesApp.ShapeType.RECTANGLE, x, y + r, w, h - 2 * r],
-[SlidesApp.ShapeType.OVAL, x, y, 2 * r, 2 * r],
-[SlidesApp.ShapeType.OVAL, x + w - 2 * r, y, 2 * r, 2 * r],
-[SlidesApp.ShapeType.OVAL, x, y + h - 2 * r, 2 * r, 2 * r],
-[SlidesApp.ShapeType.OVAL, x + w - 2 * r, y + h - 2 * r, 2 * r, 2 * r]
+[SlidesApp.ShapeType.ELLIPSE, x, y, 2 * r, 2 * r],
+[SlidesApp.ShapeType.ELLIPSE, x + w - 2 * r, y, 2 * r, 2 * r],
+[SlidesApp.ShapeType.ELLIPSE, x, y + h - 2 * r, 2 * r, 2 * r],
+[SlidesApp.ShapeType.ELLIPSE, x + w - 2 * r, y + h - 2 * r, 2 * r, 2 * r]
 ];
 for (var i = 0; i < parts.length; i++) {
 var shape = slide.insertShape(parts[i][0], parts[i][1], parts[i][2], parts[i][3], parts[i][4]);
@@ -1089,6 +1089,7 @@ blob.setName('daily-diet-card.png');
 return blob;
 } catch (err) {
 console.warn('⚠️ [圖片卡片] 生成失敗，退回文字：', err);
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'render', error: String(err && err.stack || err).slice(0, 400)}), 86400); } catch (e2) {}
 try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
 return null;
 }
@@ -1123,6 +1124,7 @@ function logFail_(stage, res) {
 var body = '';
 try { body = String(res.getContentText() || '').slice(0, 300); } catch (e) {}
 console.warn('⚠️ [圖片卡片] ' + stage + ' 失敗 HTTP ' + res.getResponseCode() + ' body=' + body);
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: stage, error: 'HTTP ' + res.getResponseCode() + ' ' + body}), 86400); } catch (e2) {}
 }
 // 1) docs export/png（實測可用路徑優先，避免每次先吃一次 403）
 try {

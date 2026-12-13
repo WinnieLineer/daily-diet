@@ -32,7 +32,7 @@ const shapeStub = () => ({
 });
 const slideStub = {
   getBackground: () => ({ setSolidFill() {} }),
-  insertShape: (type, x, y, w, h) => { shapes.push({ type, x, y, w, h }); return shapeStub(); },
+  insertShape: (type, x, y, w, h) => { if (!type) throw new Error('The shape type is invalid.'); shapes.push({ type, x, y, w, h }); return shapeStub(); },
   insertTextBox: (text, x, y, w, h) => {
     const rec = { text: String(text), x, y, w, h, size: null }; boxes.push(rec);
     return {
@@ -50,7 +50,7 @@ const ctx = {
   PLATFORM_CARD_FONT: 'Noto Sans TC',
   PLATFORM_CARD_HEAD_FONT: 'Zen Maru Gothic',
   SlidesApp: {
-    ShapeType: { ROUND_RECTANGLE: 'ROUND_RECTANGLE', RECTANGLE: 'RECTANGLE', OVAL: 'OVAL' },
+    ShapeType: { ROUND_RECTANGLE: 'ROUND_RECTANGLE', RECTANGLE: 'RECTANGLE', ELLIPSE: 'ELLIPSE' }, // 真實 GAS enum 無 OVAL（2026-12-13 圖片 fallback 根因）
     ParagraphAlignment: { START: 'START', END: 'END', CENTER: 'CENTER' },
     ContentAlignment: { TOP: 'TOP' },
     create: () => ({
