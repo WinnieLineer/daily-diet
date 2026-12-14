@@ -881,7 +881,8 @@ return total;
 // ---------- Slides 繪圖小工具（座標以 720x405 為設計基準，依實際頁面等比縮放） ----------
 
 function cardRect_(slide, x, y, w, h, fill, lineColor, weight) {
-var shape = slide.insertShape(SlidesApp.ShapeType.ROUND_RECTANGLE, x, y, w, h);
+// Slides 對 w/h<=0 直接丟例外（height should be greater than zero），所有尺寸先 clamp
+var shape = slide.insertShape(SlidesApp.ShapeType.ROUND_RECTANGLE, x, y, Math.max(1, w), Math.max(1, h));
 if (fill === 'transparent') shape.getFill().setTransparent();
 else shape.getFill().setSolidFill(fill);
 if (lineColor) {
@@ -901,6 +902,13 @@ return shape;
 * 改用矩形 + 四角圓形拼出半徑固定（r）的面板，邊框/陰影都完整留在畫布內。
 */
 function cardPanel_(slide, x, y, w, h, r, fill) {
+// 2026-12-14 21:31 根因：膠囊/圓點/進度條軌道 r 恰等於 h/2（或 w/2）時，
+// 拼圖的中央矩形高（寬）= h-2r = 0，Slides insertShape 丟
+// 「The height should be greater than zero」，整張卡 render-failed 退文字。
+// 修法：r clamp 到 min(w,h)/2，退化（<=0.01）的拼圖塊直接跳過——
+// 其餘塊（橫/直矩形+四角圓）聯集仍完整覆蓋膠囊形狀。
+w = Math.max(1, w); h = Math.max(1, h);
+r = Math.max(0, Math.min(r || 0, w / 2, h / 2));
 var parts = [
 [SlidesApp.ShapeType.RECTANGLE, x + r, y, w - 2 * r, h],
 [SlidesApp.ShapeType.RECTANGLE, x, y + r, w, h - 2 * r],
@@ -910,6 +918,7 @@ var parts = [
 [SlidesApp.ShapeType.ELLIPSE, x + w - 2 * r, y + h - 2 * r, 2 * r, 2 * r]
 ];
 for (var i = 0; i < parts.length; i++) {
+if (!(parts[i][3] > 0.01) || !(parts[i][4] > 0.01)) continue; // 退化塊跳過，避免 height/width<=0 例外
 var shape = slide.insertShape(parts[i][0], parts[i][1], parts[i][2], parts[i][3], parts[i][4]);
 shape.getFill().setSolidFill(fill);
 shape.getBorder().setTransparent();
@@ -917,7 +926,7 @@ shape.getBorder().setTransparent();
 }
 
 function cardBand_(slide, x, y, w, h, fill) {
-var shape = slide.insertShape(SlidesApp.ShapeType.RECTANGLE, x, y, w, h);
+var shape = slide.insertShape(SlidesApp.ShapeType.RECTANGLE, x, y, Math.max(1, w), Math.max(1, h));
 shape.getFill().setSolidFill(fill);
 shape.getBorder().setTransparent();
 return shape;
@@ -931,7 +940,7 @@ return f;
 }
 
 function cardText_(slide, text, x, y, w, h, size, bold, color, align, fontFamily) {
-var box = slide.insertTextBox(String(text || ''), x, y, w, h);
+var box = slide.insertTextBox(String(text || ''), x, y, Math.max(1, w), Math.max(1, h));
 var range = box.getText();
 var style = range.getTextStyle();
 style.setFontFamily(fontFamily || PLATFORM_CARD_FONT);
@@ -1042,6 +1051,8 @@ return font + 12 + trackH + 8;
 * 字級以手機寬度一眼可讀為準（內文 25-27、進度條標籤/數值 27、軌道 30）。
 */
 function platformDrawCardPortrait_(slide, spec, W, H) {
+if (!(W > 0)) W = 720;
+if (!(H > 0)) H = 900;
 var sx = W / 720;
 var sy = H / 900;
 function X(v) { return v * sx; }
@@ -1184,6 +1195,8 @@ cardText_(slide, platformCardFitText_(footerText, 540 / 26), X(90), Y(y + 13), X
 * 餐點列全寬大字，不再左右分欄擠壓。
 */
 function platformDrawCardLandscape_(slide, spec, W, H) {
+if (!(W > 0)) W = 720;
+if (!(H > 0)) H = 405;
 var sx = W / 720;
 var sy = H / 405;
 function X(v) { return v * sx; }

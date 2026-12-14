@@ -32,8 +32,10 @@ const shapeStub = () => ({
 });
 const slideStub = {
   getBackground: () => ({ setSolidFill() {} }),
-  insertShape: (type, x, y, w, h) => { if (!type) throw new Error('The shape type is invalid.'); shapes.push({ type, x, y, w, h }); return shapeStub(); },
+  insertShape: (type, x, y, w, h) => { if (!type) throw new Error('The shape type is invalid.'); if (!(w > 0)) throw new Error('The width should be greater than zero.'); if (!(h > 0)) throw new Error('The height should be greater than zero.'); shapes.push({ type, x, y, w, h }); return shapeStub(); },
   insertTextBox: (text, x, y, w, h) => {
+    if (!(w > 0)) throw new Error('The width should be greater than zero.');
+    if (!(h > 0)) throw new Error('The height should be greater than zero.');
     const rec = { text: String(text), x, y, w, h, size: null }; boxes.push(rec);
     return {
       getText: () => ({
@@ -382,6 +384,27 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
     src.includes("'render-' + stage") && src.indexOf('var pageId = pres.getSlides()[0].getObjectId();') < src.indexOf('pres.saveAndClose();', src.indexOf('var pageId'));
   console.log(okRender ? '  ✅ 渲染加固：序列化鎖+3次重試+子階段錯誤+關閉前取ID' : '  ❌ 渲染加固缺失');
   okRender ? passed++ : failed++;
+}
+
+// 迴歸（2026-12-14 21:31 WhatsApp 今日/監控/說明/用戶清單全退文字）：
+// cardPanel_ 膠囊 r=h/2 時中央矩形高=0，Slides 丟 height>0 例外。
+// stub 已比照 GAS 對 w/h<=0 丟例外；再直接測退化 panel 與橫式版面。
+{
+  shapes = []; boxes = [];
+  let ok = true;
+  try {
+    ctx.cardPanel_(slideStub, 0, 0, 100, 20, 10, '#000000'); // r = h/2 膠囊
+    ctx.cardPanel_(slideStub, 0, 30, 20, 100, 10, '#000000'); // r = w/2
+    ctx.cardPanel_(slideStub, 0, 140, 18, 18, 9, '#000000'); // 圓點 r = w/2 = h/2
+    ctx.cardPanel_(slideStub, 0, 170, 30, 20, 99, '#000000'); // r 超界
+    ctx.platformDrawCardLandscape_(slideStub, ctx.platformGenericCardSpec_('🛠️ 系統監控 · 12/14', '86 位總用戶',
+      '今日活躍 13', ['🩺 圖卡失敗範例列', '👥 LINE 40 · WA 2 · Web 42'], '', false, { fullLines: true }), 720, 405);
+    ctx.platformDrawCardPortrait_(slideStub, ctx.platformGenericCardSpec_('📊 今日總結 · 12/14', '1554 / 1495 大卡',
+      '蛋白質 49/130g', ['11:26 含糖綠豆湯罐頭 — 340 大卡', '14:07 越南牛肉河粉 — 550 大卡'], '', false), 720, 900);
+  } catch (e) { ok = false; console.log('  ❌ 退化 panel 例外: ' + e.message); }
+  ok = ok && shapes.every(sh => sh.w > 0 && sh.h > 0) && boxes.every(b => b.w > 0 && b.h > 0);
+  console.log(ok ? '  ✅ 退化 panel（r=h/2、r=w/2、圓點、r超界）+橫式/直式皆無 height<=0' : '  ❌ 仍有退化形狀');
+  ok ? passed++ : failed++;
 }
 
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);
