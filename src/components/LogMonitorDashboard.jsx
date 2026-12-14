@@ -391,6 +391,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
   const [broadcastType, setBroadcastType] = useState('FLEX'); // 'FLEX' | 'TEXT' | 'APOLOGY'
   const [customBroadcastText, setCustomBroadcastText] = useState('');
   const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
+  const [broadcastConfirmArmed, setBroadcastConfirmArmed] = useState(false); // 頁面內兩段式確認（不用 window.confirm，自動化會自動取消原生對話框）
   const [broadcastResult, setBroadcastResult] = useState(null); // { status, message, details }
   const [lineQuota, setLineQuota] = useState(null); // { totalQuota, usedMessages, remainingMessages }
   const [isLoadingQuota, setIsLoadingQuota] = useState(false);
@@ -1337,24 +1338,23 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
         : (isEn ? `Custom Text: "${customBroadcastText.slice(0, 30)}..."` : `自訂文字訊息: 「${customBroadcastText.slice(0, 30)}...」`);
 
     if (broadcastType === 'TEXT' && !customBroadcastText.trim()) {
-      alert(isEn ? 'Please enter message content!' : '請輸入自訂推播訊息內容！');
+      setBroadcastResult({ status: 'error', message: isEn ? 'Please enter message content!' : '請輸入自訂推播訊息內容！' });
       return;
     }
 
     if (!isAll && (!testTargetUserId.trim() || !testTargetUserId.startsWith('U'))) {
-      alert(isEn ? 'Please provide a valid LINE User ID starting with U!' : '請輸入有效的 LINE User ID（以 U 開頭）！');
+      setBroadcastResult({ status: 'error', message: isEn ? 'Please provide a valid LINE User ID starting with U!' : '請輸入有效的 LINE User ID（以 U 開頭）！' });
       return;
     }
 
-    const confirmPrompt = isAll
-      ? (isEn 
-          ? `⚠️ HIGH RISK WARNING!\n\nYou are about to send a REAL BROADCAST to ALL LINE FRIENDS.\n\nType: ${typeDesc}\nTarget: ${targetDesc}\n\nAre you 100% sure you want to proceed?`
-          : `⚠️ 高風險操作確認！\n\n您即將向【全體 LINE 好友】發送官方推播廣播！\n\n內容：${typeDesc}\n目標：${targetDesc}\n\n這將即時消耗 LINE 官方訊息配額。確定要立即送出嗎？`)
-      : (isEn
-          ? `Confirm sending test message?\n\nType: ${typeDesc}\nTarget: ${targetDesc}`
-          : `確定要發送測試推播嗎？\n\n內容：${typeDesc}\n目標：${targetDesc}`);
-
-    if (!window.confirm(confirmPrompt)) return;
+    // 頁面內兩段式確認：第一次點擊只進入確認狀態（畫面顯示警告），第二次點擊才真的送出。
+    // 不用 window.confirm——自動化瀏覽器會自動取消原生對話框，導致送出從未觸發（2026-12-14 實測三次皆未送出）。
+    if (!broadcastConfirmArmed) {
+      setBroadcastConfirmArmed(true);
+      setBroadcastResult(null);
+      return;
+    }
+    setBroadcastConfirmArmed(false);
 
     setIsSendingBroadcast(true);
     setBroadcastResult(null);
@@ -1379,14 +1379,11 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
       setBroadcastResult(data);
 
       if (data.status === 'ok') {
-        alert(isEn ? '✅ LINE message sent successfully!' : '✅ LINE 訊息已成功送出！');
         fetchLineQuota();
-      } else {
-        alert(isEn ? `Failed: ${data.message || 'Unknown error'}` : `發送失敗：${data.message || '未知錯誤'}`);
       }
+      // 結果一律顯示在頁面內的 broadcastResult 橫幅，不用原生 alert（自動化無法讀取）
     } catch (err) {
       setBroadcastResult({ status: 'error', message: err.message });
-      alert(isEn ? `Error: ${err.message}` : `送出發生錯誤：${err.message}`);
     } finally {
       setIsSendingBroadcast(false);
     }
@@ -4079,7 +4076,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setBroadcastTarget('TEST')}
+                    onClick={() => { setBroadcastTarget('TEST'); setBroadcastConfirmArmed(false); }}
                     className={`p-3 rounded-2xl border-2 border-black text-left font-bold text-xs transition-all shadow-neo-xs flex items-center gap-2 ${
                       broadcastTarget === 'TEST' 
                         ? 'bg-emerald-100 text-emerald-950 font-black ring-2 ring-emerald-500' 
@@ -4095,7 +4092,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
 
                   <button
                     type="button"
-                    onClick={() => setBroadcastTarget('ALL')}
+                    onClick={() => { setBroadcastTarget('ALL'); setBroadcastConfirmArmed(false); }}
                     className={`p-3 rounded-2xl border-2 border-black text-left font-bold text-xs transition-all shadow-neo-xs flex items-center gap-2 ${
                       broadcastTarget === 'ALL' 
                         ? 'bg-rose-100 text-rose-950 font-black ring-2 ring-rose-500' 
@@ -4126,7 +4123,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                     <input
                       type="text"
                       value={testTargetUserId}
-                      onChange={(e) => setTestTargetUserId(e.target.value.trim())}
+                      onChange={(e) => { setTestTargetUserId(e.target.value.trim()); setBroadcastConfirmArmed(false); }}
                       placeholder="Uxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                       className="w-full px-3 py-2 text-xs font-mono font-bold bg-zinc-50 border-2 border-black rounded-xl focus:outline-none focus:ring-2 focus:ring-black"
                     />
@@ -4154,7 +4151,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={() => setBroadcastType('FLEX')}
+                    onClick={() => { setBroadcastType('FLEX'); setBroadcastConfirmArmed(false); }}
                     className={`p-2.5 rounded-2xl border-2 border-black text-center text-xs font-black transition-all ${
                       broadcastType === 'FLEX' 
                         ? 'bg-zinc-900 text-white shadow-neo-xs' 
@@ -4165,7 +4162,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setBroadcastType('TEXT')}
+                    onClick={() => { setBroadcastType('TEXT'); setBroadcastConfirmArmed(false); }}
                     className={`p-2.5 rounded-2xl border-2 border-black text-center text-xs font-black transition-all ${
                       broadcastType === 'TEXT' 
                         ? 'bg-zinc-900 text-white shadow-neo-xs' 
@@ -4176,7 +4173,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setBroadcastType('APOLOGY')}
+                    onClick={() => { setBroadcastType('APOLOGY'); setBroadcastConfirmArmed(false); }}
                     className={`p-2.5 rounded-2xl border-2 border-black text-center text-xs font-black transition-all ${
                       broadcastType === 'APOLOGY'
                         ? 'bg-zinc-900 text-white shadow-neo-xs'
@@ -4209,7 +4206,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                     <textarea
                       rows={3}
                       value={customBroadcastText}
-                      onChange={(e) => setCustomBroadcastText(e.target.value)}
+                      onChange={(e) => { setCustomBroadcastText(e.target.value); setBroadcastConfirmArmed(false); }}
                       placeholder={isEn ? 'Enter custom broadcast message...' : '輸入要推播給好友的即時通知文字...'}
                       className="w-full p-3 text-xs font-bold bg-zinc-50 border-2 border-black rounded-xl focus:outline-none focus:ring-2 focus:ring-black leading-relaxed"
                     />
@@ -4254,16 +4251,46 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                 </div>
               )}
 
+              {/* ⚠️ 頁面內兩段式確認警告（取代 window.confirm） */}
+              {broadcastConfirmArmed && !isSendingBroadcast && (
+                <div className="p-3.5 bg-rose-600 border-2 border-black rounded-2xl text-xs font-bold text-white space-y-1">
+                  <div className="font-black">
+                    {broadcastTarget === 'ALL'
+                      ? (isEn ? '⚠️ Confirm broadcast to ALL LINE friends?' : '⚠️ 確定要廣播給全體 LINE 好友嗎？')
+                      : (isEn ? '⚠️ Confirm sending the test push?' : '⚠️ 確定要送出測試推播嗎？')}
+                  </div>
+                  <p className="text-[11px] leading-relaxed opacity-95">
+                    {broadcastTarget === 'ALL'
+                      ? (isEn
+                          ? 'This sends immediately to every friend and consumes message quota. Click the red button once more to send, or Cancel to abort.'
+                          : '送出後會即時群發給所有好友並消耗訊息配額。再點一次紅色按鈕確認送出，或按「取消確認」放棄。')
+                      : (isEn
+                          ? 'Click the button once more to send the test push, or Cancel to abort.'
+                          : '再點一次按鈕確認送出測試推播，或按「取消確認」放棄。')}
+                  </p>
+                </div>
+              )}
+
               {/* Modal Actions */}
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t-2 border-zinc-100">
                 <NeoButton
                   type="button"
                   variant="zinc"
-                  onClick={() => setShowLineBroadcastModal(false)}
+                  onClick={() => { setShowLineBroadcastModal(false); setBroadcastConfirmArmed(false); }}
                   className="text-xs h-10 px-4"
                 >
                   {isEn ? 'Close' : '關閉'}
                 </NeoButton>
+                {broadcastConfirmArmed && !isSendingBroadcast && (
+                  <NeoButton
+                    type="button"
+                    variant="zinc"
+                    onClick={() => setBroadcastConfirmArmed(false)}
+                    className="text-xs h-10 px-4"
+                  >
+                    {isEn ? 'Cancel Confirm' : '取消確認'}
+                  </NeoButton>
+                )}
                 <button
                   type="button"
                   onClick={handleSendLineBroadcast}
@@ -4278,10 +4305,14 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                   <span>
                     {isSendingBroadcast
                       ? (isEn ? 'Sending with Encrypted Auth...' : '加密驗證送出中...')
-                      : (broadcastTarget === 'ALL' 
-                          ? (isEn ? 'Confirm Broadcast to ALL' : '📣 確認全體廣播 (加密認證)') 
-                          : (isEn ? 'Send Test Push' : '🚀 送出測試推播 (加密認證)')
-                        )
+                      : broadcastConfirmArmed
+                        ? (broadcastTarget === 'ALL'
+                            ? (isEn ? '⚠️ Click again to SEND broadcast' : '⚠️ 再點一次確認送出廣播')
+                            : (isEn ? '⚠️ Click again to SEND test push' : '⚠️ 再點一次確認送出測試推播'))
+                        : (broadcastTarget === 'ALL'
+                            ? (isEn ? 'Confirm Broadcast to ALL' : '📣 確認全體廣播 (加密認證)')
+                            : (isEn ? 'Send Test Push' : '🚀 送出測試推播 (加密認證)')
+                          )
                     }
                   </span>
                 </button>
