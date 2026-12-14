@@ -970,7 +970,7 @@ var props = PropertiesService.getScriptProperties();
 var id = props.getProperty('PLATFORM_CARD_TEMPLATE_ID');
 if (id) return id;
 var failedAt = Number(props.getProperty('PLATFORM_CARD_TEMPLATE_FAILED_AT') || 0);
-if (failedAt && Date.now() - failedAt < 24 * 3600 * 1000) return '';
+if (failedAt && Date.now() - failedAt < 10 * 60 * 1000) return '';
 var blob = Utilities.newBlob(Utilities.base64Decode(PLATFORM_CARD_TEMPLATE_B64),
 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 'DailyDiet-portrait-template.pptx');
@@ -1087,8 +1087,8 @@ if (spec.fullLines && !spec.lineFont) lineFont = 27;
 if (lines.length >= 6) lineFont = Math.min(lineFont, 23);
 var shown = [];
 var linesH = 0;
-var chipPad = lines.length >= 7 ? 12 : 18;
-var chipGap = lines.length >= 7 ? 8 : 10;
+var chipPad = lines.length >= 6 ? 22 : 18;
+var chipGap = lines.length >= 6 ? 12 : 10;
 function layoutLines_(f) {
 var rowH = Math.round(f * 1.36);
 var out = [];
@@ -1148,8 +1148,10 @@ var chipColors = ['#FEF9C3', '#EFF6FF', '#FFF1F2', '#ECFEFF', '#DCFCE7'];
 for (var j = 0; j < shown.length; j++) {
 cardPanel_(slide, X(52), Y(y), X(616), Y(shown[j].chipH), X(20), '#000000');
 cardPanel_(slide, X(56), Y(y + 4), X(608), Y(shown[j].chipH - 8), X(16), shown[j].more ? '#F4F4F5' : chipColors[j % chipColors.length]);
-cardRect_(slide, X(76), Y(y + 14), X(12), Y(shown[j].chipH - 28), '#FDE047', '#000000', 2);
-cardText_(slide, shown[j].text, X(102), Y(y + chipPad / 2), X(540), Y(shown[j].rows * Math.round(lineFont * 1.36)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
+var dotColors = ['#F59E0B', '#3B82F6', '#EC4899', '#06B6D4', '#22C55E', '#EF4444', '#8B5CF6'];
+cardPanel_(slide, X(74), Y(y + shown[j].chipH / 2 - 9), X(18), Y(18), X(9), '#000000');
+cardPanel_(slide, X(77), Y(y + shown[j].chipH / 2 - 6), X(12), Y(12), X(6), dotColors[j % dotColors.length]);
+cardText_(slide, shown[j].text, X(106), Y(y + chipPad / 2), X(540), Y(shown[j].rows * Math.round(lineFont * 1.36)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
 y += shown[j].chipH + chipGap;
 }
 y += gap - chipGap;
@@ -1240,22 +1242,29 @@ var total = 0;
 for (var i = 0; i < lines.length; i++) {
 var rows = Math.min(2, platformCardWrapLines_(lines[i], 596, f));
 var itemH = rows * rowH;
-if (out.length && y + total + itemH > bottom) {
+if (out.length && y + total + itemH + 13 > bottom) {
+if (spec.fullLines) return { shown: out, dropped: true }; // 精選優先列已排序，橫式備援不放佔位列
 if (y + total + rowH > bottom && out.length > 1) { total -= out[out.length - 1].itemH + 4; out.pop(); i--; }
 out.push({ text: '…還有 ' + (lines.length - i) + ' 項', rows: 1, itemH: rowH, more: true });
 return { shown: out, dropped: true };
 }
 out.push({ text: spec.fullLines ? String(lines[i]) : platformCardSentenceTruncate_(lines[i], 64), rows: rows, itemH: itemH });
-total += itemH + 4;
+total += itemH + 13;
 }
 return { shown: out, dropped: false };
 }
 while (lineFont > 17 && layoutLand_(lineFont).dropped) lineFont -= 1;
 shown = layoutLand_(lineFont).shown;
+var chipColorsL = ['#FEF9C3', '#EFF6FF', '#FFF1F2', '#ECFEFF', '#DCFCE7', '#F5F3FF'];
+var dotColorsL = ['#F59E0B', '#3B82F6', '#EC4899', '#06B6D4', '#22C55E', '#8B5CF6'];
 for (var j = 0; j < shown.length; j++) {
-cardRect_(slide, X(42), Y(y + 4), X(11), Y(Math.max(22, shown[j].itemH - 8)), '#FDE047', '#000000', 2);
-cardText_(slide, shown[j].text, X(68), Y(y), X(596), Y(shown[j].itemH), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
-y += shown[j].itemH + 4;
+var chipHL = shown[j].itemH + 8;
+cardPanel_(slide, X(36), Y(y), X(648), Y(chipHL), X(14), '#000000');
+cardPanel_(slide, X(39), Y(y + 3), X(642), Y(chipHL - 6), X(11), shown[j].more ? '#F4F4F5' : chipColorsL[j % chipColorsL.length]);
+cardPanel_(slide, X(54), Y(y + chipHL / 2 - 7), X(14), Y(14), X(7), '#000000');
+cardPanel_(slide, X(57), Y(y + chipHL / 2 - 4), X(8), Y(8), X(4), dotColorsL[j % dotColorsL.length]);
+cardText_(slide, shown[j].text, X(82), Y(y + 4), X(580), Y(shown[j].itemH), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
+y += chipHL + 5;
 }
 }
 
@@ -1287,7 +1296,7 @@ platformDrawCardPortrait_(pSlide, spec, pres.getPageWidth(), pres.getPageHeight(
 console.warn('⚠️ [圖片卡片] 直式渲染失敗，退回橫式：', portraitErr);
 try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
 pres = null;
-try { PropertiesService.getScriptProperties().deleteProperty('PLATFORM_CARD_TEMPLATE_ID'); } catch (e) {}
+/* 直式渲染暫時失敗不刪模板 ID，避免退回橫式一整天 */
 }
 }
 if (!pres) {
@@ -2367,18 +2376,9 @@ return 'LINE ' + counts.LINE + ' · WA ' + counts.WhatsApp + ' · FB ' + counts.
 
 function adminMonitorLines_(stats) {
 var n = function (v) { return v == null ? '—' : v; };
-var lines = [
-'👥 ' + adminPlatformCountsText_(stats.usersByPlatform),
-'🔥 今日活躍 ' + n(stats.activeUsers) + ' · 近7天 ' + n(stats.active7d) +
-'（新 ' + n(stats.new7d) + ' · 回訪 ' + n(stats.returning7d) + ' · 未知 ' + n(stats.unknownFirst7d) + '）',
-'📱 近7天平台 ' + adminPlatformCountsText_(stats.activeByPlatform7d),
-'🍽️ 餐點 今日' + n(stats.mealsToday) + ' · 7天' + n(stats.meals7d) +
-' · 訊息 ' + n(stats.messagesToday) + '/' + n(stats.messages7d),
-'⚠️ 失敗 今日' + n(stats.failuresToday) + ' · 7天' + n(stats.failures7d) +
-'（' + (stats.failureRate7d == null ? '—' : stats.failureRate7d + '%') + '）' +
-(stats.sendHealth ? ' · 本小時' + stats.sendHealth.hourFailures : '')
-];
+var lines = [];
 var ch = stats.cardHealth;
+// 圖卡失敗診斷優先顯示，永遠不被藏在未顯示項目裡
 if (ch && ch.lastFailure) {
 lines.push('🩺 圖卡失敗 ' + String(ch.lastFailureTime || '').slice(11, 16) + ' ' +
 (ch.lastFailurePlatform === 'whatsapp' ? 'WA' : ch.lastFailurePlatform) + ' ' + ch.lastFailure +
@@ -2387,19 +2387,28 @@ lines.push('🩺 圖卡失敗 ' + String(ch.lastFailureTime || '').slice(11, 16)
 lines.push('🩺 圖卡 ' + String(ch.lastOutcomeTime || '').slice(11, 16) + ' ' +
 (ch.lastOutcomePlatform === 'whatsapp' ? 'WA' : ch.lastOutcomePlatform) + ' ' + ch.lastOutcome);
 }
+lines.push('👥 ' + adminPlatformCountsText_(stats.usersByPlatform));
+lines.push('🔥 今日活躍 ' + n(stats.activeUsers) + ' · 近7天 ' + n(stats.active7d) +
+'（新 ' + n(stats.new7d) + ' · 回訪 ' + n(stats.returning7d) + ' · 未知 ' + n(stats.unknownFirst7d) + '）');
+lines.push('📱 近7天平台 ' + adminPlatformCountsText_(stats.activeByPlatform7d));
+lines.push('🍽️ 餐點 今日' + n(stats.mealsToday) + ' · 7天' + n(stats.meals7d) +
+' · 訊息 ' + n(stats.messagesToday) + '/' + n(stats.messages7d));
+lines.push('⚠️ 失敗 今日' + n(stats.failuresToday) + ' · 7天' + n(stats.failures7d) +
+'（' + (stats.failureRate7d == null ? '—' : stats.failureRate7d + '%') + '）' +
+(stats.sendHealth ? ' · 本小時' + stats.sendHealth.hourFailures : ''));
+var tail = [];
 if (stats.sendHealth && stats.sendHealth.lastRun) {
-lines.push('🕐 最後處理 ' + String(stats.sendHealth.lastRun.time || '').slice(11, 16) + ' ' +
+tail.push('最後 ' + String(stats.sendHealth.lastRun.time || '').slice(11, 16) + ' ' +
 String(stats.sendHealth.lastRun.platform || '') + '/' + String(stats.sendHealth.lastRun.stage || ''));
 }
-var tail = [];
 if (stats.sendHealth && stats.sendHealth.tokensConfigured) {
 tail.push('Token WA' + (stats.sendHealth.tokensConfigured.whatsapp ? '✓' : '✗') +
 ' FB' + (stats.sendHealth.tokensConfigured.messenger ? '✓' : '✗'));
 }
 if (ch && ch.lastErrorTime) tail.push('最近錯誤 ' + ch.stage);
 if (stats.recentFailures && stats.recentFailures.length) tail.push('最近失敗 ' + stats.recentFailures[0].slice(6));
-if (tail.length) lines.push('🔧 ' + tail.join(' · '));
-return lines.slice(0, 8);
+if (tail.length) lines.push('🕐 ' + tail.join(' · '));
+return lines.slice(0, 7);
 }
 
 function adminMonitorText_(stats) {
@@ -2566,7 +2575,7 @@ return platformGenericCardSpec_(
 adminMonitorLines_(stats),
 '👥 點「用戶清單」看最近活躍用戶',
 false,
-{ fullLines: true, maxLines: 8, lineFont: 17 }
+{ fullLines: true, maxLines: 7, lineFont: 21 }
 );
 }
 

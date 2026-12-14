@@ -352,20 +352,19 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
 {
   const spec = ctx.platformGenericCardSpec_('🛠️ 系統監控 · 12/14', '86 位總用戶',
     '今日活躍 13 · 近7天 21 · 綁定 1 · 失敗 19',
-    ['👥 LINE 40 · WA 2 · FB 2 · TG 0 · Web 42',
+    ['🩺 圖卡失敗 15:48 WA card-send-failed「今日總結」',
+     '👥 LINE 40 · WA 2 · FB 2 · TG 0 · Web 42',
      '🔥 今日活躍 13 · 近7天 21（新 5 · 回訪 0 · 未知 16）',
      '📱 近7天平台 LINE 6 · WA 2 · FB 1 · TG 0 · Web 12',
      '🍽️ 餐點 今日48 · 7天233 · 訊息 130/518',
      '⚠️ 失敗 今日19 · 7天27（5.2%）· 本小時0',
-     '🩺 圖卡失敗 15:48 WA card-send-failed「今日總結」',
-     '🕐 最後處理 15:52 whatsapp/received',
-     '🔧 Token WA✓ FB✓ · 最近錯誤 wa-media-upload'],
-    '👥 點「用戶清單」看最近活躍用戶', false, { fullLines: true, maxLines: 8, lineFont: 17 });
+     '🕐 最後 15:52 whatsapp/received · Token WA✓ FB✓'],
+    '👥 點「用戶清單」看最近活躍用戶', false, { fullLines: true, maxLines: 7, lineFont: 21 });
   const boxes = renderAndCheck('監控卡（15:53 截圖情境）', spec);
   const title = boxes.find(b => b.text.includes('系統監控'));
   const ok = title && title.text === '🛠️ 系統監控 · 12/14' && !boxes.some(b => b.text.includes('還有')) &&
     boxes.some(b => b.text.includes('card-send-failed')) && boxes.some(b => b.text.includes('Web 42'));
-  console.log(ok ? '  ✅ 監控標題完整、8列全顯示、outcome 可見' : `  ❌ 監控卡異常: ${boxes.map(b=>b.text).join(' | ')}`);
+  console.log(ok ? '  ✅ 監控標題完整、7列全顯示、失敗列優先可見' : `  ❌ 監控卡異常: ${boxes.map(b=>b.text).join(' | ')}`);
   ok ? passed++ : failed++;
   const okBody = src.includes("return '👇 點按鈕繼續';") && !src.includes("parts.push('*' + spec.footer");
   console.log(okBody ? '  ✅ 卡片 body 不重複 footer' : '  ❌ body 仍重複 footer');
@@ -373,6 +372,9 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   const okRetry = src.includes('blob2 = platformRenderCardPng_(spec)') && src.includes('PLATFORM_CARD_OUTCOME_HISTORY');
   console.log(okRetry ? '  ✅ 圖卡失敗重試+outcome歷史/失敗獨立保存' : '  ❌ 圖卡重試/診斷缺失');
   okRetry ? passed++ : failed++;
+  const okTmpl = !src.includes("deleteProperty('PLATFORM_CARD_TEMPLATE_ID')") && src.includes('10 * 60 * 1000');
+  console.log(okTmpl ? '  ✅ 直式模板暫時失敗不刪 ID、重建鎖僅10分鐘（不退橫式一整天）' : '  ❌ 模板刪除/長鎖仍存在');
+  okTmpl ? passed++ : failed++;
 }
 
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);
