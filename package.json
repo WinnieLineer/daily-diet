@@ -1,6 +1,6 @@
 {
   "name": "glowing-helix",
-  "version": "3.3.232",
+  "version": "3.3.233",
   "description": "",
   "main": "index.js",
   "type": "module",
@@ -14,7 +14,8 @@
     "gas:deploy": "node scripts/deploy-gas.js",
     "copy:clasp": "powershell -Command \"Get-Content $HOME\\.clasprc.json -Raw | Set-Clipboard; Write-Host '✅ .clasprc.json has been copied to clipboard!'\"",
     "lint:flex": "node scripts/detect-flex-overflow.js",
-    "prepare": "husky"
+    "prepare": "husky",
+    "test": "node scripts/test-card-regression.js && node scripts/test-card-geometry.js && node scripts/test-admin-monitor.js"
   },
   "keywords": [],
   "author": "",

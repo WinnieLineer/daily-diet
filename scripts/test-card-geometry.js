@@ -360,16 +360,15 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
     ['🩺 圖卡失敗 16:57 WA card-render-failed「系統監控」· render-template-canvas：Drive storage quota exceeded',
      '👥 LINE 40 · WA 2 · FB 2 · TG 0 · Web 42',
      '🔥 今日活躍 13 · 近7天 21（新 5 · 回訪 0 · 未知 16）',
-     '📱 近7天平台 LINE 6 · WA 2 · FB 1 · TG 0 · Web 12',
      '🍽️ 餐點 今日48 · 7天233 · 訊息 130/518',
      '⚠️ 失敗 今日19 · 7天27（5.2%）· 本小時0',
-     '🕐 最後 15:52 whatsapp/received · Token WA✓ FB✓'],
-    '👥 點「用戶清單」看最近活躍用戶', false, { fullLines: true, maxLines: 7, lineFont: 21 });
+    ],
+    '👥 點「用戶清單」看最近活躍用戶', false, { fullLines: true, maxLines: 5, lineFont: 24 });
   const boxes = renderAndCheck('監控卡（15:53 截圖情境）', spec);
   const title = boxes.find(b => b.text.includes('系統監控'));
   const ok = title && title.text === '🛠️ 系統監控 · 12/14' && !boxes.some(b => b.text.includes('還有')) &&
     boxes.some(b => b.text.includes('card-render-failed') && b.text.includes('quota exceeded')) && boxes.some(b => b.text.includes('Web 42'));
-  console.log(ok ? '  ✅ 監控標題完整、7列全顯示、失敗列優先可見' : `  ❌ 監控卡異常: ${boxes.map(b=>b.text).join(' | ')}`);
+  console.log(ok ? '  ✅ 監控標題完整、5列大字全顯示、失敗列優先可見（細節移卡下文字）' : `  ❌ 監控卡異常: ${boxes.map(b=>b.text).join(' | ')}`);
   ok ? passed++ : failed++;
   const okBody = src.includes("return '👇 點按鈕繼續';") && !src.includes("parts.push('*' + spec.footer");
   console.log(okBody ? '  ✅ 卡片 body 不重複 footer' : '  ❌ body 仍重複 footer');

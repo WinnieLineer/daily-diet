@@ -86,7 +86,7 @@ for (const fn of [
   'adminSafeNickname_', 'adminParseLogTime_', 'adminIsMealLogType_', 'adminIsFailureLogType_',
   'adminActivityKey_', 'touchUserActivity_', 'adminReadLogRows_', 'adminCollectUsers_',
   'adminDateMinusDays_', 'buildAdminMonitorStats_', 'adminPlatformCountsText_',
-  'adminMonitorLines_', 'adminMonitorText_', 'parseAdminCommand_', 'buildAdminUserList_',
+  'adminMonitorLines_', 'adminMonitorCardLines_', 'adminMonitorDetailText_', 'adminMonitorText_', 'parseAdminCommand_', 'buildAdminUserList_',
   'adminUserListText_', 'adminMonitorActions_', 'adminUserListActions_',
   'generateAdminLoginToken_', 'adminDashboardUrlWithToken_', 'adminMonitorCardSpec_',
 ]) vm.runInContext(extractFunction(src09, fn), ctx);

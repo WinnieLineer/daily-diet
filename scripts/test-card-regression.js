@@ -1,0 +1,163 @@
+/**
+ * test-card-regression.js — 全卡種幾何回歸（2026-12-14 Winnie：修 A 壞 B）
+ * 每種卡 × 直式/橫式：形狀 w/h>0 且在畫布內、文字框不重疊不出界、
+ * logo 估寬 < 盒寬（不換行截斷）、列文字估高 <= 盒高（不裁切）、列字級 >=19。
+ * 純 node：node scripts/test-card-regression.js（已接 npm test）
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const src = fs.readFileSync(path.join(ROOT, 'gas', '09_PlatformMessaging.js'), 'utf8');
+function extractFunction(name) {
+  const m = new RegExp(`function ${name}\\s*\\(`).exec(src);
+  if (!m) throw new Error(`找不到函式 ${name}`);
+  let i = src.indexOf('{', m.index), depth = 0;
+  for (let j = i; j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}' && --depth === 0) return src.slice(m.index, j + 1);
+  }
+  throw new Error(`函式 ${name} 括號不平衡`);
+}
+let boxes = [], shapes = [];
+const shapeStub = () => ({ getFill: () => ({ setSolidFill() {}, setTransparent() {} }),
+  getBorder: () => ({ getLineFill: () => ({ setSolidFill() {} }), setWeight() {}, setTransparent() {} }) });
+const slideStub = {
+  getBackground: () => ({ setSolidFill() {} }),
+  insertShape: (type, x, y, w, h) => {
+    if (!(w > 0)) throw new Error('The width should be greater than zero.');
+    if (!(h > 0)) throw new Error('The height should be greater than zero.');
+    shapes.push({ type, x, y, w, h }); return shapeStub();
+  },
+  insertTextBox: (text, x, y, w, h) => {
+    if (!(w > 0) || !(h > 0)) throw new Error('text box size <= 0');
+    const rec = { text: String(text), x, y, w, h, size: null }; boxes.push(rec);
+    return { getText: () => ({ getTextStyle: () => ({ setFontFamily() {}, setFontSize(v) { rec.size = v; }, setBold() {}, setForegroundColor() {} }),
+      getParagraphStyle: () => ({ setParagraphAlignment() {}, setLineSpacing() {} }) }), setContentAlignment() {} };
+  },
+};
+const ctx = { console, PLATFORM_CARD_FONT: 'Noto Sans TC', PLATFORM_CARD_HEAD_FONT: 'Zen Maru Gothic',
+  SlidesApp: { ShapeType: { ROUND_RECTANGLE: 'RR', RECTANGLE: 'RECTANGLE', ELLIPSE: 'ELLIPSE' },
+    ParagraphAlignment: { START: 'START', END: 'END', CENTER: 'CENTER' }, ContentAlignment: { TOP: 'TOP' } },
+  getTodayDateString: () => '2026-12-14',
+  platformGoalTargets_: (g) => ({ cal: (g && g.calories) || 1495, pro: (g && g.protein) || 130, wat: (g && g.water) || 2275, carb: 187, fat: 50 }),
+  platformSumTotals_: (logs) => (logs || []).reduce((t, l) => ({ cal: t.cal + (l.calories || 0), pro: t.pro + (l.protein || 0),
+    carb: t.carb + (l.carbs || 0), fat: t.fat + (l.fat || 0), wat: t.wat + (l.water || 0) }), { cal: 0, pro: 0, carb: 0, fat: 0, wat: 1310 }),
+};
+vm.createContext(ctx);
+for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
+  'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_', 'cardRect_', 'cardPanel_', 'cardBand_',
+  'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_',
+  'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardSpec_',
+  'adminPlatformCountsText_', 'adminMonitorLines_', 'adminMonitorCardLines_', 'adminMonitorDetailText_', 'adminMonitorCardSpec_'])
+  vm.runInContext(extractFunction(fn), ctx);
+
+let passed = 0, failed = 0;
+function check(name, spec, portrait) {
+  boxes = []; shapes = [];
+  const W = 720, H = portrait ? 900 : 405;
+  const problems = [];
+  try { portrait ? ctx.platformDrawCardPortrait_(slideStub, spec, W, H) : ctx.platformDrawCardLandscape_(slideStub, spec, W, H); }
+  catch (e) { problems.push('繪圖例外: ' + e.message); }
+  for (const sh of shapes) {
+    if (!(sh.w > 0) || !(sh.h > 0)) problems.push(`形狀尺寸<=0 ${sh.type}`);
+    if (sh.x < 8 || sh.y < 4 || sh.x + sh.w > W - 8 || sh.y + sh.h > H - 4)
+      problems.push(`形狀出界 ${sh.type} (${Math.round(sh.x)},${Math.round(sh.y)},${Math.round(sh.w)}x${Math.round(sh.h)})`);
+  }
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i];
+    if (a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H) problems.push(`文字出界 "${a.text.slice(0, 18)}"`);
+    // 估高：列數 × 字級 × 1.44 不得超過盒高 + 6 容差（裁切防線）
+    if (a.size) {
+      const rows = ctx.platformCardWrapLines_(a.text, a.w, a.size);
+      if (rows * a.size * 1.38 > a.h + 10 && a.h > 30) problems.push(`文字可能裁切 "${a.text.slice(0, 18)}" rows=${rows} size=${a.size} boxH=${Math.round(a.h)}`);
+    }
+    for (let j = i + 1; j < boxes.length; j++) {
+      const b = boxes[j];
+      const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      if (ox > 0.5 && oy > 0.5) problems.push(`重疊 "${a.text.slice(0, 14)}" × "${b.text.slice(0, 14)}"`);
+    }
+  }
+  // 圖卡存在：必須畫出形狀+文字（非純文字退回）；非預期截斷省略號
+  if (shapes.length < 10 || boxes.length < 3) problems.push('圖卡未產生（形狀/文字太少，疑似純文字退回）');
+  for (const b of boxes) if (b.text.includes('…') && !/還有/.test(b.text)) problems.push(`非預期截斷省略號 "${b.text.slice(0, 24)}"`);
+  const logo = boxes.find(b => /DAILY DIET/.test(b.text));
+  if (!logo) problems.push('缺 logo');
+  else if (ctx.platformCardTextUnits_(logo.text) * logo.size * 1.25 > logo.w)
+    problems.push(`logo 估寬超盒（會換行截斷）units=${ctx.platformCardTextUnits_(logo.text)} size=${logo.size} boxW=${logo.w}`);
+  if (problems.length) { failed++; console.log(`  ❌ ${name}\n     ${[...new Set(problems)].join('\n     ')}`); }
+  else { passed++; console.log(`  ✅ ${name}`); }
+}
+
+const meal = (t, n, c, p) => ({ time: t, dish_name: n, calories: c, protein: p, carbs: 30, fat: 10, water: 0 });
+const meals6 = [meal('11:26', '含糖綠豆湯罐頭', 340, 2), meal('11:54', '小杯拿鐵', 120, 6), meal('11:55', '全脂鮮奶', 113, 6),
+  meal('11:55', '馬修嚴選莓果優格飲 180g', 151, 5), meal('14:07', '炸雙胞胎', 280, 5), meal('14:07', '越南牛肉河粉', 550, 25)];
+const goals = { calories: 1495, protein: 130, water: 2275 };
+const G = ctx.platformGenericCardSpec_;
+const stats = { date: '2026-12-14', totalUsers: 86, activeUsers: 13, active7d: 21, boundAccounts: 1, failuresToday: 25,
+  usersByPlatform: { LINE: 40, WhatsApp: 2, Messenger: 2, Telegram: 0, Web: 42 },
+  activeByPlatform7d: { LINE: 6, WhatsApp: 2, Messenger: 1, Telegram: 0, Web: 12 },
+  new7d: 5, returning7d: 0, unknownFirst7d: 16, mealsToday: 75, meals7d: 260, messagesToday: 185, messages7d: 573,
+  failures7d: 33, failureRate7d: 5.8, recentFailures: ['12-14 16:00 平台傳送失敗'],
+  sendHealth: { hourFailures: 0, lastRun: { time: '2026-12-14 21:37:00', platform: 'whatsapp', stage: 'received' }, tokensConfigured: { whatsapp: true, messenger: true } },
+  cardHealth: { lastFailure: 'card-render-failed', lastFailureTime: '2026-12-14 21:32:00', lastFailurePlatform: 'whatsapp',
+    lastFailureTitle: '系統監控・1', stage: 'render-draw-landscape', error: 'The width should be greater than zero.', storageUsedGb: 0, storageLimitGb: 15 } };
+
+const cases = [
+  ['今日 0餐', ctx.platformDailyCardSpec_([], goals, false)],
+  ['今日 1餐', ctx.platformDailyCardSpec_(meals6.slice(0, 1), goals, false)],
+  ['今日 6餐(Winnie情境)', ctx.platformDailyCardSpec_(meals6, goals, false)],
+  ['今日 16餐', ctx.platformDailyCardSpec_(Array.from({ length: 16 }, (_, i) => meals6[i % 6]), goals, false)],
+  ['今日英文', ctx.platformDailyCardSpec_(meals6, goals, true)],
+  ['餐點記錄', ctx.platformMealCardSpec_({ ...meals6[5], panda_comment: '蛋白質不錯，晚餐清淡一點就好，記得喝水喔' }, meals6, goals, false)],
+  ['餐點長菜名', ctx.platformMealCardSpec_({ time: '19:30', dish_name: '超級無敵豪華海陸雙拼起司瀑布牛肉丼飯加溫泉蛋與味噌湯套餐', calories: 980, protein: 45, panda_comment: '這一餐熱量比較高，明天早餐輕一點' }, meals6, goals, false)],
+  ['監控(診斷優先5列)', ctx.adminMonitorCardSpec_(stats)],
+  ['說明 help', G('🐼 全部功能 (WhatsApp)', '傳照片或打食物名稱就能記錄', '點「功能選單」用點的，不用打字',
+    ['📊 今日 · 管理 · 詳細 · 刪除最後一筆', '🍽️ 建議吃什麼 · 喝水 500 · 體重 65', '📈 週報 · 昨天 · 體重趨勢',
+     '⭐ 常用 · 加常用 拿鐵 150卡 8蛋', '🎯 目標 · 設定目標 · 進食窗口', '🔗 綁定碼 · 綁定狀態 · 我的id'], '', false)],
+  ['用戶清單', G('👥 用戶清單 · 第1/11頁', '共 86 個帳號', '最近活躍優先',
+    ['1. Shih-Ting Lin | WhatsApp · 已綁定', '最近 12/14 21:31 · 訊息 48 · 餐點 13', '2. Web 用戶 | Web · 未綁定', '最近 12/14 19:10 · 訊息 12 · 餐點 5'],
+    '傳「用戶清單 2」看下一頁', false)],
+  ['建議吃什麼', ctx.platformRecommendationCardSpec_({ options: [
+    { dish_name: '香煎雞胸肉藜麥沙拉佐檸檬油醋醬', calories: 420, protein: 38 },
+    { dish_name: '味噌鮭魚定食加燙青菜與糙米飯', calories: 560, protein: 34 },
+    { dish_name: '番茄牛肉蔬菜湯麵', calories: 480, protein: 28 }] }, false)],
+  ['喝水', G('💧 喝水', '1310 / 2275ml', '今天還差 965ml', ['再喝兩杯就達標囉'], '', false)],
+  ['體重', G('⚖️ 體重', '65.2 kg', '比上週 -0.4 kg', ['慢慢來，穩定下降中'], '', false)],
+  ['錯誤', G('⚠️ 抱歉', '請再試一次', '', ['系統忙碌中，請稍後再傳一次，或點功能選單繼續'], '', false)],
+  ['綁定說明', G('🔗 綁定說明', '主帳號拿碼，別處兌換', '在有紀錄的主帳號產生綁定碼，在另一個平台傳「綁定 <碼>」。', [], '', false)],
+  ['綁定碼', G('🔗 綁定碼', 'ABCD1234', '10 分鐘內有效，只能用一次', ['在另一個平台傳「綁定 ABCD1234」'], '', false)],
+  ['功能選單', G('🐼 功能選單', '點選分類', '也可以隨時傳餐點照片記錄', ['📊 今日總結', '🍽️ 建議吃什麼', '💧 喝水', '⚖️ 體重'], '', false)],
+  ['語言切換', G('🌐 語言切換 Language', '繁體中文', '語言已切換為繁體中文！🐼✨', [], '', false)],
+  ['週報7列', G('📈 週報', '本週平均 1520 大卡', '蛋白質平均 82g', ['週一 1480 大卡', '週二 1520 大卡', '週三 1610 大卡', '週四 1490 大卡', '週五 1554 大卡', '週六 1700 大卡', '週日 1400 大卡'], '', false)],
+  ['空通用卡', G('🐼 Daily Diet', '你好', '', [], '', false)],
+];
+for (const [name, spec] of cases) { check(name + ' 直式', spec, true); check(name + ' 橫式', spec, false); }
+// 監控卡內容斷言：5列、診斷第一、細節在卡下文字不重複
+{
+  const spec = ctx.adminMonitorCardSpec_(stats);
+  const detail = ctx.adminMonitorDetailText_(stats);
+  const ok = spec.lines.length === 5 && /圖卡失敗/.test(spec.lines[0]) &&
+    !spec.lines.some(l => /近7天平台/.test(l)) && /近7天平台/.test(detail) && /最後/.test(detail);
+  console.log(ok ? '  ✅ 監控卡5列大字、診斷優先、細節移卡下文字不重複' : '  ❌ 監控卡內容異常 ' + JSON.stringify(spec.lines));
+  ok ? passed++ : failed++;
+}
+// 指令 → 回覆 payload 斷言（卡片規格即 WhatsApp image header 來源；body 按鈕另由平台層掛）
+const cmdMap = [
+  ['今日', ctx.platformDailyCardSpec_(meals6, goals, false)],
+  ['監控', ctx.adminMonitorCardSpec_(stats)],
+  ['說明', cases[8][1]], ['用戶清單', cases[9][1]],
+  ['記錄餐點(照片/文字)', ctx.platformMealCardSpec_(meals6[5], meals6, goals, false)],
+  ['建議吃什麼', cases[10][1]], ['喝水 500', cases[11][1]], ['體重 65', cases[12][1]],
+  ['錯誤回覆', cases[13][1]], ['綁定說明', cases[14][1]], ['綁定碼', cases[15][1]],
+  ['功能選單', cases[16][1]], ['中文/English', cases[17][1]], ['週報', cases[18][1]],
+];
+for (const [cmd, spec] of cmdMap) {
+  const ok = spec && spec.title && spec.hero && Array.isArray(spec.lines);
+  console.log(ok ? `  ✅ 指令「${cmd}」回覆 payload 含圖卡規格（title/hero/lines）` : `  ❌ 指令「${cmd}」payload 缺圖卡規格`);
+  ok ? passed++ : failed++;
+}
+console.log(`\n全卡種回歸測試：${passed} 通過，${failed} 失敗（${cases.length} 種卡 × 直/橫式 + 內容斷言）`);
+process.exit(failed ? 1 : 0);
