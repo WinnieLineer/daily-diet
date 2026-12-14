@@ -1582,28 +1582,39 @@ return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: St
 */
 function sendPlatformCardReply_(ctx, spec, fallbackText, props, opts) {
 if (!ctx || !ctx.userId) return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '缺少 ctx.userId' };
-// 處理已耗時過久（AI/Gist 慢）時跳過卡片生成直接回文字：
-// 卡片生成（Slides+匯出+上傳）本身要數秒，累積太久會讓用戶以為沒回覆、
-// typing 動畫（25 秒）也早已消失。文字先送達優先於精美卡片。
+// 處理已耗時過久（AI/Gist 慢）時跳過卡片生成直接回文字。
+// 門檻必須大於 AI 預算（PLATFORM_AI_BUDGET_MS=15s）+ Gist 讀寫存檔時間：
+// 原 18s 門檻讓照片記錄幾乎必然超時（2026-12-14 11:26 WhatsApp 實測
+// 記錄成功但只有文字、無圖片卡），等於照片路徑永遠拿不到卡。
+// 改 40s：typing 已在下方續送刷新 25 秒窗口，卡片生成再數秒仍可接受；
+// 超過 40s 才退文字，避免用戶等太久以為沒回覆。
+var PLATFORM_CARD_MAX_ELAPSED_MS = 40000;
 var elapsedMs = ctx.startedAtMs ? (Date.now() - ctx.startedAtMs) : 0;
 if (elapsedMs > 10000) platformSendTyping_(ctx, props);
 platformRunBreadcrumb_(ctx, 'typing-sent'); // 續送 typing，刷新 25 秒窗口
-if ((ctx.platform === 'whatsapp' || ctx.platform === 'messenger') && platformImageCardsEnabled_(props) && elapsedMs <= 18000) {
+if ((ctx.platform === 'whatsapp' || ctx.platform === 'messenger') && platformImageCardsEnabled_(props) && elapsedMs <= PLATFORM_CARD_MAX_ELAPSED_MS) {
 try {
 var blob = platformRenderCardPng_(spec);
 if (blob) {
 var res = ctx.platform === 'whatsapp'
 ? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, (opts && opts.bodyText) ? opts.bodyText : platformShortCardBody_(spec, fallbackText), (opts && opts.actions) || platformWhatsAppActions_(), props, ctx.tokens)
 : sendMessengerCard_(ctx.userId.replace(/^FB:/, ''), blob, props, ctx.tokens, opts && opts.actions);
-if (res && res.success) return res;
+if (res && res.success) { ctx.cardOutcome = 'card-sent'; return res; }
+ctx.cardOutcome = 'card-send-failed';
 console.warn('⚠️ [圖片卡片] ' + ctx.platform + ' 卡片傳送失敗，退回文字');
+} else {
+ctx.cardOutcome = 'card-render-failed';
 }
 } catch (cardErr) {
+ctx.cardOutcome = 'card-exception';
 console.warn('⚠️ [圖片卡片] 卡片路徑例外，退回文字:', cardErr);
 }
-} else if (elapsedMs > 18000) {
+} else if (elapsedMs > PLATFORM_CARD_MAX_ELAPSED_MS) {
+ctx.cardOutcome = 'card-skipped-slow-' + elapsedMs + 'ms';
 console.warn('⚠️ [圖片卡片] 已處理 ' + elapsedMs + 'ms，跳過卡片直接回文字');
 platformRunBreadcrumb_(ctx, 'card-skipped-slow', elapsedMs + 'ms');
+} else if (!platformImageCardsEnabled_(props)) {
+ctx.cardOutcome = 'card-disabled';
 }
 if (opts && opts.noTextFallback) {
 return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '圖片卡片失敗（呼叫端自行 fallback）' };
@@ -4395,7 +4406,7 @@ sent = handlePlatformMessage(ctx, props, geminiApiKey, githubPat);
 console.error('🚨 [平台訊息處理例外] ' + ctx.platform + ' / ' + ctx.userId + ':', msgErr);
 sent = false;
 }
-platformRunBreadcrumb_(ctx, sent ? 'reply-sent' : 'reply-failed');
+platformRunBreadcrumb_(ctx, sent ? 'reply-sent' : 'reply-failed', ctx.cardOutcome || '');
 if (sent) {
 platformEventMarkSeen_(ctx.platform, ctx.rawId);
 } else {
