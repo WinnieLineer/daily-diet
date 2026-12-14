@@ -3671,6 +3671,24 @@ function doPost(e) {
             }
           }
 
+          // 🍽️ 記錄餐點引導 (道歉卡「記錄午餐」按鈕等；避免被當成餐點誤記)
+          if (/^(記錄|紀錄)(早餐|午餐|晚餐|餐點|飲食)$/.test(userText) || /^(record|log)\s+(breakfast|lunch|dinner|meal)$/i.test(userText)) {
+            const mealName = userText.replace(/^(記錄|紀錄)/, '') || '餐點';
+            const guideMsg = isEn
+              ? `🍽️ Let's log your meal, Panda Coach is ready! 🐼\n\n📸 Fastest: send a photo of your food right here.\n💬 Or just type what you ate, e.g. "grilled chicken bento + unsweetened soy milk", and I'll estimate calories & protein for you.`
+              : `🍽️ 好，來記錄${mealName}！熊貓教練準備好了 🐼\n\n📸 最快：直接把${mealName}照片傳到這裡。\n💬 或打字告訴我吃了什麼，例如「烤雞腿便當＋無糖豆漿」，我幫你算熱量和蛋白質。`;
+            recordSystemLog('記錄餐點引導', userId, userText, '', '回傳拍照/打字記餐引導（道歉卡按鈕）');
+            const guideQuickReplies = {
+              items: [
+                { type: "action", action: { type: "camera", label: isEn ? "📷 Camera" : "📷 拍照記錄" } },
+                { type: "action", action: { type: "cameraRoll", label: isEn ? "🖼️ Album" : "🖼️ 挑選照片" } },
+                { type: "action", action: { type: "message", label: isEn ? "🍽️ What to Eat" : "🍽️ 接下來吃什麼", text: isEn ? "What should I eat next" : "接下來吃什麼" } }
+              ]
+            };
+            replyTextMessage(replyToken, guideMsg, CHANNEL_ACCESS_TOKEN, userId, props, guideQuickReplies);
+            continue;
+          }
+
           // 🍽️ 3.1 接下來吃什麼 / 待會吃什麼 / 建議吃什麼 / 下一餐推薦 (AI 智能菜單推薦與缺額計算，優先於問題回報)
           const isNextMealQuery = /^(?:接下來|下一餐|待會|等下|等一下|晚餐|午餐|早餐|宵夜|消夜|點心|現在|今天)?\s*(?:吃什麼|推薦吃什麼|該吃什麼|吃啥|吃什麼好|有什麼好吃|飲食推薦|餐點推薦|下一餐推薦|飲食建議|建議吃什麼|建議吃啥|吃點什麼)/i.test(userText) ||
             userText === '吃什麼' || userText === '吃啥' || userText === '待會吃什麼' || userText === '待會吃啥' || userText === '推薦' || userText === '下一餐' || userText === '推薦餐點' || userText === '推薦菜單' || userText === '建議吃什麼' || userText === '飲食建議' ||

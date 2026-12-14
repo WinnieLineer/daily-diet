@@ -7663,135 +7663,135 @@ function generateNextMealRecommendationFlex(recData, stats, goals, liffId, userG
   };
 }
 
-/** 道歉卡（2026-12-14 誤發舊公告，Winnie 核准文案與預覽） */
+/** 道歉卡（2026-12-14 誤發舊公告，Winnie 核准午餐版文案與預覽） */
 function generateApologyFlex() {
   return {
-  "altText": "🐼 早安，熊貓教練先跟大家說聲抱歉",
-  "contents": {
-    "body": {
-      "backgroundColor": "#FFFFFF",
-      "borderColor": "#000000",
-      "borderWidth": "3px",
-      "contents": [
-        {
-          "backgroundColor": "#FFD11A",
-          "borderColor": "#000000",
-          "borderWidth": "2px",
-          "contents": [
-            {
-              "color": "#000000",
-              "size": "lg",
-              "text": "🐼 早安，熊貓教練先跟大家說聲抱歉",
-              "type": "text",
-              "weight": "bold",
-              "wrap": true
-            }
-          ],
-          "cornerRadius": "14px",
-          "layout": "vertical",
-          "paddingAll": "12px",
-          "type": "box"
-        },
-        {
-          "color": "#333333",
-          "size": "md",
-          "text": "禮拜一早上這麼早，系統維護時不小心誤發了一張舊公告，打擾大家了，真的很不好意思。問題已經修好，不會再發生。",
-          "type": "text",
-          "wrap": true
-        },
-        {
-          "color": "#333333",
-          "size": "md",
-          "text": "既然都醒了，不如一起把這週開個好頭 ☀️ 吃早餐前拍張照傳給我，或打一句「早餐吃什麼」，我幫你算熱量和蛋白質，陪你把今天的第一餐記下來。",
-          "type": "text",
-          "wrap": true
-        },
-        {
-          "backgroundColor": "#FFF3D6",
-          "borderColor": "#000000",
-          "borderWidth": "2px",
-          "contents": [
-            {
-              "color": "#000000",
-              "size": "md",
-              "text": "🥚 禮拜一早餐推薦（蛋白質優先）",
-              "type": "text",
-              "weight": "bold",
-              "wrap": true
-            },
-            {
-              "color": "#333333",
-              "size": "sm",
-              "text": "超商組：茶葉蛋 2 顆＋無糖豆漿＋地瓜，約 380 大卡、蛋白質約 22 克，飽足又不昏沉。",
-              "type": "text",
-              "wrap": true
-            },
-            {
-              "color": "#333333",
-              "size": "sm",
-              "text": "早餐店組：里肌蛋吐司去醬＋無糖豆漿，約 450 大卡、蛋白質約 28 克，開啟一週剛剛好。",
-              "type": "text",
-              "wrap": true
-            }
-          ],
-          "cornerRadius": "14px",
-          "layout": "vertical",
-          "paddingAll": "12px",
-          "spacing": "sm",
-          "type": "box"
-        },
-        {
-          "color": "#333333",
-          "size": "md",
-          "text": "新的一週，我們一起吃得剛剛好 💛",
-          "type": "text",
-          "wrap": true
-        }
-      ],
-      "cornerRadius": "20px",
-      "layout": "vertical",
-      "paddingAll": "20px",
-      "spacing": "lg",
-      "type": "box"
-    },
-    "footer": {
-      "contents": [
-        {
-          "action": {
-            "label": "🍽️ 記錄早餐",
-            "text": "記錄早餐",
-            "type": "message"
-          },
-          "color": "#FFD11A",
-          "height": "sm",
-          "style": "primary",
-          "type": "button"
-        },
-        {
-          "action": {
-            "label": "接下來吃什麼",
-            "text": "接下來吃什麼",
-            "type": "message"
-          },
-          "height": "sm",
-          "style": "secondary",
-          "type": "button"
-        }
-      ],
-      "layout": "vertical",
-      "spacing": "sm",
-      "type": "box"
-    },
-    "styles": {
+    "altText": "🐼 午安，熊貓教練先跟大家說聲抱歉",
+    "contents": {
       "body": {
-        "backgroundColor": "#FFF8E7"
+        "backgroundColor": "#FFFFFF",
+        "borderColor": "#000000",
+        "borderWidth": "3px",
+        "contents": [
+          {
+            "backgroundColor": "#FFD11A",
+            "borderColor": "#000000",
+            "borderWidth": "2px",
+            "contents": [
+              {
+                "color": "#000000",
+                "size": "lg",
+                "text": "🐼 午安，熊貓教練先跟大家說聲抱歉",
+                "type": "text",
+                "weight": "bold",
+                "wrap": true
+              }
+            ],
+            "cornerRadius": "14px",
+            "layout": "vertical",
+            "paddingAll": "12px",
+            "type": "box"
+          },
+          {
+            "color": "#333333",
+            "size": "md",
+            "text": "今天早上系統維護時，不小心誤發了一張舊公告，一大早就打擾大家，真的很不好意思。問題已經修好，不會再發生。",
+            "type": "text",
+            "wrap": true
+          },
+          {
+            "color": "#333333",
+            "size": "md",
+            "text": "快到午餐時間了，補償大家一點靈感 🍱 吃午餐前拍張照傳給我，或打一句「午餐吃什麼」，我幫你算熱量和蛋白質，陪你把今天這一餐記下來。",
+            "type": "text",
+            "wrap": true
+          },
+          {
+            "backgroundColor": "#FFF3D6",
+            "borderColor": "#000000",
+            "borderWidth": "2px",
+            "contents": [
+              {
+                "color": "#000000",
+                "size": "md",
+                "text": "🍗 禮拜一午餐推薦（蛋白質優先）",
+                "type": "text",
+                "weight": "bold",
+                "wrap": true
+              },
+              {
+                "color": "#333333",
+                "size": "sm",
+                "text": "便當組：烤雞腿便當去皮、飯吃八分滿、配菜多選青菜，約 650 大卡、蛋白質約 38 克，下午不昏沉。",
+                "type": "text",
+                "wrap": true
+              },
+              {
+                "color": "#333333",
+                "size": "sm",
+                "text": "自助餐組：滷雞腿或蒸魚＋滷蛋＋兩份青菜，飯半碗，約 550 大卡、蛋白質約 35 克，清爽又飽足。",
+                "type": "text",
+                "wrap": true
+              }
+            ],
+            "cornerRadius": "14px",
+            "layout": "vertical",
+            "paddingAll": "12px",
+            "spacing": "sm",
+            "type": "box"
+          },
+          {
+            "color": "#333333",
+            "size": "md",
+            "text": "新的一週，我們一起吃得剛剛好 💛",
+            "type": "text",
+            "wrap": true
+          }
+        ],
+        "cornerRadius": "20px",
+        "layout": "vertical",
+        "paddingAll": "20px",
+        "spacing": "lg",
+        "type": "box"
       },
       "footer": {
-        "backgroundColor": "#FFF8E7"
-      }
+        "contents": [
+          {
+            "action": {
+              "label": "🍽️ 記錄午餐",
+              "text": "記錄午餐",
+              "type": "message"
+            },
+            "color": "#FFD11A",
+            "height": "sm",
+            "style": "primary",
+            "type": "button"
+          },
+          {
+            "action": {
+              "label": "接下來吃什麼",
+              "text": "接下來吃什麼",
+              "type": "message"
+            },
+            "height": "sm",
+            "style": "secondary",
+            "type": "button"
+          }
+        ],
+        "layout": "vertical",
+        "spacing": "sm",
+        "type": "box"
+      },
+      "styles": {
+        "body": {
+          "backgroundColor": "#FFF8E7"
+        },
+        "footer": {
+          "backgroundColor": "#FFF8E7"
+        }
+      },
+      "type": "bubble"
     },
-    "type": "bubble"
-  },
-  "type": "flex"
-};
+    "type": "flex"
+  };
 }

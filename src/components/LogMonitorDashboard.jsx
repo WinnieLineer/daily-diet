@@ -1333,7 +1333,7 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
     const typeDesc = broadcastType === 'FLEX'
       ? (isEn ? 'Latest Feature & Fix Announcement (Flex Card)' : '最新版本服務修復與功能升級公告 (Flex 官方卡片)')
       : broadcastType === 'APOLOGY'
-        ? (isEn ? 'Apology Card (Flex): morning mis-sent announcement apology + breakfast reminder' : '道歉卡 (Flex)：清晨誤發舊公告致歉＋早餐記錄邀請')
+        ? (isEn ? 'Apology Card (Flex): morning mis-sent announcement apology + lunch recommendation' : '道歉卡 (Flex)：早上誤發舊公告致歉＋午餐推薦與記錄邀請')
         : (isEn ? `Custom Text: "${customBroadcastText.slice(0, 30)}..."` : `自訂文字訊息: 「${customBroadcastText.slice(0, 30)}...」`);
 
     if (broadcastType === 'TEXT' && !customBroadcastText.trim()) {
@@ -4197,8 +4197,8 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
                 ) : broadcastType === 'APOLOGY' ? (
                   <div className="p-3 bg-rose-50 border-2 border-rose-300 rounded-2xl text-[11px] font-bold text-rose-900 leading-relaxed">
                     🐼 {isEn
-                      ? 'Will send the apology Flex card: apologizes for the early-morning mis-sent old announcement, notes it is fixed, and invites users to record breakfast (buttons: Record Breakfast / What to eat next).'
-                      : '將發送道歉卡：「🐼 早安，熊貓教練先跟大家說聲抱歉」——為禮拜一清晨誤發舊公告致歉、說明已修好，並邀請大家記錄早餐（按鈕：🍽️ 記錄早餐／接下來吃什麼）。'}
+                      ? 'Will send the apology Flex card: apologizes for the morning mis-sent old announcement, notes it is fixed, and adds Monday lunch recommendations (buttons: Record Lunch / What to eat next).'
+                      : '將發送道歉卡：「🐼 午安，熊貓教練先跟大家說聲抱歉」——為今天早上誤發舊公告致歉、說明已修好，並附禮拜一午餐推薦（按鈕：🍽️ 記錄午餐／接下來吃什麼）。'}
                   </div>
                 ) : (
                   <div className="space-y-1.5 pt-1">
