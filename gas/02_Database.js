@@ -768,6 +768,25 @@ function saveMealLogInternal_(userId, meal, userGistId, pat, props, opts) {
         (l.timestamp && String(l.timestamp) === String(mealId))
       );
     }
+    // 🛡️ 近重複去重：同名餐點 10 分鐘內、熱量差 ≤15% 視為重複記錄
+    // （如 2026-12-14 00:16 牛排飯 680 卡與 00:25 牛排飯 650 卡），
+    // 更新既有筆而非新增第二筆；間隔更久或熱量差異大則正常新增。
+    if (existingIdx === -1 && meal.dish_name && !isWaterDish_(meal.dish_name)) {
+      const normDish = function (n) {
+        return String(n || '').replace(/^[0-9]+(?:\.[0-9]+)?(?:倍的|x\s*)/i, '')
+          .replace(/\s*\(.*倍.*份量\)/g, '').replace(/\s+/g, '').trim().toLowerCase();
+      };
+      const mealTs = Number(meal.timestamp || mealId) || 0;
+      const dupIdx = logs.findIndex(l => {
+        if (!l.dish_name || normDish(l.dish_name) !== normDish(meal.dish_name)) return false;
+        const lTs = Number(l.timestamp || l.id) || 0;
+        if (!mealTs || !lTs || Math.abs(mealTs - lTs) > 10 * 60 * 1000) return false;
+        const a = Number(l.calories) || 0, b = Number(meal.calories) || 0;
+        if (!a || !b) return false;
+        return Math.abs(a - b) / Math.max(a, b) <= 0.15;
+      });
+      if (dupIdx !== -1) existingIdx = dupIdx;
+    }
     if (existingIdx === -1 && meal.dish_name && isWaterDish_(meal.dish_name)) {
       const isRecentWater = logs.findIndex(l =>
         l.dish_name && isWaterDish_(l.dish_name) &&

@@ -329,6 +329,18 @@ function platformRunBreadcrumb_(ctx, stage, extra) {
   } catch (e) {}
 }
 
+function platformNoteCardOutcome_(ctx, spec, outcome, elapsedMs) {
+  try {
+    CacheService.getScriptCache().put('PLATFORM_CARD_LAST_OUTCOME', JSON.stringify({
+      time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'),
+      platform: (ctx && ctx.platform) || '',
+      title: String((spec && spec.title) || '').slice(0, 40),
+      outcome: String(outcome || ''),
+      elapsedMs: elapsedMs == null ? null : elapsedMs
+    }), 86400);
+  } catch (e) {}
+}
+
 function platformGetSendHealth_(props) {
   if (!props) props = PropertiesService.getScriptProperties();
   var health = {
@@ -1349,6 +1361,7 @@ var thumbBlob = DriveApp.getFileById(presId).getThumbnail();
 if (thumbBlob && thumbBlob.getBytes().length > 1000) return thumbBlob;
 console.warn('⚠️ [圖片卡片] Drive thumbnail 不可用');
 } catch (e) { console.warn('⚠️ [圖片卡片] Drive thumbnail 例外:', e); }
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'png-export-all-failed', error: 'export/png、Slides thumbnail、Drive thumbnail 三段皆失敗'}), 86400); } catch (e2) {}
 return null;
 }
 
@@ -1465,23 +1478,32 @@ if (!props) props = PropertiesService.getScriptProperties();
 var token = (tokens && tokens.whatsapp) || props.getProperty('WHATSAPP_TOKEN') || '';
 var phoneNumberId = (tokens && tokens.whatsappPhoneId) || props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '';
 if (!token || !phoneNumberId || !blob) return '';
+// Meta 偶發 5xx（2026-12-14 下午 WhatsApp HTTP 500）會讓圖卡整張消失，
+// 上傳失敗重試一次再放棄；blob 每次重建避免串流被消費。
+for (var attempt = 0; attempt < 2; attempt++) {
+if (attempt > 0) { try { Utilities.sleep(1500); } catch (sleepErr) {} }
+var fileBlob = blob;
+try { fileBlob = Utilities.newBlob(blob.getBytes(), 'image/png', 'daily-diet-card.png'); } catch (blobErr) {}
 var res = UrlFetchApp.fetch(
 PLATFORM_GRAPH_BASE_URL + '/' + encodeURIComponent(phoneNumberId) + '/media',
 {
 method: 'post',
 headers: { Authorization: 'Bearer ' + token },
-payload: { messaging_product: 'whatsapp', type: 'image/png', file: blob },
+payload: { messaging_product: 'whatsapp', type: 'image/png', file: fileBlob },
 muteHttpExceptions: true
 }
 );
-if (res.getResponseCode() < 200 || res.getResponseCode() >= 300) {
-console.warn('⚠️ [圖片卡片] WhatsApp 媒體上傳失敗 HTTP ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
-try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'wa-media-upload', error: 'HTTP ' + res.getResponseCode() + ' ' + String(res.getContentText() || '').slice(0, 200)}), 86400); } catch (e2) {}
-return '';
-}
+if (res.getResponseCode() >= 200 && res.getResponseCode() < 300) {
 return String((JSON.parse(res.getContentText() || '{}') || {}).id || '');
+}
+console.warn('⚠️ [圖片卡片] WhatsApp 媒體上傳失敗 HTTP ' + res.getResponseCode() + '（第 ' + (attempt + 1) + ' 次）: ' + res.getContentText().slice(0, 200));
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'wa-media-upload', error: 'HTTP ' + res.getResponseCode() + ' attempt' + (attempt + 1) + ' ' + String(res.getContentText() || '').slice(0, 180)}), 86400); } catch (e2) {}
+if (res.getResponseCode() < 500 && res.getResponseCode() !== 429) break;
+}
+return '';
 } catch (err) {
 console.warn('⚠️ [圖片卡片] WhatsApp 媒體上傳異常：', err);
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'wa-media-upload-exception', error: String(err && err.stack || err).slice(0, 300)}), 86400); } catch (e2) {}
 return '';
 }
 }
@@ -1596,7 +1618,6 @@ if (!ctx || !ctx.userId) return { success: false, sentChunks: 0, totalChunks: 0,
 var PLATFORM_CARD_MAX_ELAPSED_MS = 150000;
 var elapsedMs = ctx.startedAtMs ? (Date.now() - ctx.startedAtMs) : 0;
 if (elapsedMs > 10000) platformSendTyping_(ctx, props);
-platformRunBreadcrumb_(ctx, 'typing-sent'); // 續送 typing，刷新 25 秒窗口
 if ((ctx.platform === 'whatsapp' || ctx.platform === 'messenger') && platformImageCardsEnabled_(props) && elapsedMs <= PLATFORM_CARD_MAX_ELAPSED_MS) {
 try {
 var blob = platformRenderCardPng_(spec);
@@ -1604,7 +1625,7 @@ if (blob) {
 var res = ctx.platform === 'whatsapp'
 ? sendWhatsAppCard_(ctx.userId.replace(/^WA:/, ''), blob, (opts && opts.bodyText) ? opts.bodyText : platformShortCardBody_(spec, fallbackText), (opts && opts.actions) || platformWhatsAppActions_(), props, ctx.tokens)
 : sendMessengerCard_(ctx.userId.replace(/^FB:/, ''), blob, props, ctx.tokens, opts && opts.actions);
-if (res && res.success) { ctx.cardOutcome = 'card-sent'; return res; }
+if (res && res.success) { ctx.cardOutcome = 'card-sent'; platformNoteCardOutcome_(ctx, spec, ctx.cardOutcome, elapsedMs); return res; }
 ctx.cardOutcome = 'card-send-failed';
 console.warn('⚠️ [圖片卡片] ' + ctx.platform + ' 卡片傳送失敗，退回文字');
 try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: ctx.platform + '-card-send', error: String((res && (res.error || res.body)) || '').slice(0, 200)}), 86400); } catch (e2) {}
@@ -1622,6 +1643,8 @@ platformRunBreadcrumb_(ctx, 'card-skipped-slow', elapsedMs + 'ms');
 } else if (!platformImageCardsEnabled_(props)) {
 ctx.cardOutcome = 'card-disabled';
 }
+if (!ctx.cardOutcome) ctx.cardOutcome = (ctx.platform === 'whatsapp' || ctx.platform === 'messenger') ? 'card-unknown' : 'card-not-applicable';
+platformNoteCardOutcome_(ctx, spec, ctx.cardOutcome, elapsedMs);
 if (opts && opts.noTextFallback) {
 return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '圖片卡片失敗（呼叫端自行 fallback）' };
 }
@@ -2194,10 +2217,23 @@ cardHealth: null
 try { stats.sendHealth = platformGetSendHealth_(props); } catch (e) {}
 try {
 var cardRaw = CacheService.getScriptCache().get('PLATFORM_CARD_LAST_ERROR');
+var outcomeRaw = CacheService.getScriptCache().get('PLATFORM_CARD_LAST_OUTCOME');
+stats.cardHealth = {};
 if (cardRaw) {
 var cardErr = JSON.parse(cardRaw);
-stats.cardHealth = { lastErrorTime: String(cardErr.time || ''), stage: String(cardErr.stage || ''), error: String(cardErr.error || '').slice(0, 120) };
+stats.cardHealth.lastErrorTime = String(cardErr.time || '');
+stats.cardHealth.stage = String(cardErr.stage || '');
+stats.cardHealth.error = String(cardErr.error || '').slice(0, 160);
 }
+if (outcomeRaw) {
+var oc = JSON.parse(outcomeRaw);
+stats.cardHealth.lastOutcomeTime = String(oc.time || '');
+stats.cardHealth.lastOutcome = String(oc.outcome || '');
+stats.cardHealth.lastOutcomePlatform = String(oc.platform || '');
+stats.cardHealth.lastOutcomeTitle = String(oc.title || '');
+stats.cardHealth.lastOutcomeElapsedMs = oc.elapsedMs;
+}
+if (!stats.cardHealth.lastErrorTime && !stats.cardHealth.lastOutcome) stats.cardHealth = null;
 } catch (e) {}
 var allProps = {};
 try { allProps = props.getProperties() || {}; } catch (e) { allProps = {}; }
@@ -2308,9 +2344,14 @@ healthBits.push('最後處理 ' + String(stats.sendHealth.lastRun.time || '').sl
 ' ' + String(stats.sendHealth.lastRun.platform || '') + '/' + String(stats.sendHealth.lastRun.stage || '') +
 (stats.sendHealth.lastRun.extra ? ' ' + String(stats.sendHealth.lastRun.extra).slice(0, 40) : ''));
 }
+if (stats.cardHealth && stats.cardHealth.lastOutcome) {
+healthBits.push('圖卡 ' + String(stats.cardHealth.lastOutcomeTime || '').slice(5, 16) + ' ' +
+stats.cardHealth.lastOutcomePlatform + ' ' + stats.cardHealth.lastOutcome +
+(stats.cardHealth.lastOutcomeTitle ? '「' + stats.cardHealth.lastOutcomeTitle + '」' : ''));
+}
 if (stats.cardHealth && stats.cardHealth.lastErrorTime) {
 healthBits.push('卡片最近錯誤 ' + stats.cardHealth.lastErrorTime.slice(5, 16) + ' ' + stats.cardHealth.stage +
-(stats.cardHealth.error ? ' ' + stats.cardHealth.error.slice(0, 60) : ''));
+(stats.cardHealth.error ? ' ' + stats.cardHealth.error.slice(0, 80) : ''));
 }
 if (stats.sendHealth && stats.sendHealth.tokensConfigured) {
 healthBits.push('Token WA ' + (stats.sendHealth.tokensConfigured.whatsapp ? '✓' : '✗') +
@@ -3753,20 +3794,61 @@ return notice_(isEn ? '🔍 Meal detail' : '🔍 餐點詳細', target.dish_name
 (target.time || '') + ' · ' + (Number(target.calories) || 0) + ' kcal', dLines,
 '🔍 ' + (target.dish_name || '') + '\n' + dLines.join('\n'));
 }
+// 刪除指定餐點清單（WhatsApp list 點選，刪哪筆由 id 精確指定）
+if (text === '刪除餐點清單' || text === '刪除指定餐點') {
+var delLogs = cachedTodayLogs_(todayStr_);
+if (!delLogs.length) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Nothing to delete' : '沒有可刪的', '', [],
+isEn ? '🗑️ No meal today to delete.' : '🗑️ 今天還沒有餐點可刪除。');
+if (ctx.platform === 'whatsapp') {
+var delStart = Math.max(0, delLogs.length - 10);
+var delRows = delLogs.slice(delStart).map(function (l, k) {
+return { id: '刪除指定 ' + (l.id || l.timestamp || (delStart + k + 1)),
+title: ('🗑️ ' + (delStart + k + 1) + '. ' + String(l.dish_name || '')).slice(0, 24),
+description: (l.time || '') + ' · ' + (Number(l.calories) || 0) + ' kcal · ' + (Number(l.protein) || 0) + 'g' };
+});
+var delRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
+(isEn ? '🗑️ Tap the exact meal to delete (' + delLogs.length + ' today):' : '🗑️ 點選要刪除的那一餐（今日共 ' + delLogs.length + ' 餐）：') +
+(delLogs.length > 10 ? (isEn ? '\nShowing latest 10; send 刪除 <name> for earlier meals.' : '\n顯示最新 10 餐；更早的傳「刪除 餐名」。') : ''),
+isEn ? 'Delete meal' : '刪除餐點', delRows, props, ctx.tokens);
+if (delRes && delRes.success) { trackSend_(delRes); return cmdDone_(); }
+}
+var delLines = delLogs.map(function (l, i) {
+return (i + 1) + '. ' + (l.time || '') + ' ' + (l.dish_name || '') + ' ' + (Number(l.calories) || 0) + ' kcal';
+});
+return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', delLogs.length + (isEn ? ' meals' : ' 餐'), '',
+delLines, (isEn ? '🗑️ Send 刪除 <number> or 刪除 <name>:\n' : '🗑️ 傳「刪除 編號」或「刪除 餐名」：\n') + delLines.join('\n'));
+}
+var delByIdMatch_ = text.match(/^刪除指定\s+(.+)$/);
+if (delByIdMatch_) {
+var delTargetId = delByIdMatch_[1].trim();
+var delBefore = cachedTodayLogs_(todayStr_);
+var delTarget = delBefore.filter(function (l) { return String(l.id || l.timestamp || '') === delTargetId; })[0];
+var delDone = (typeof deleteMealLog === 'function')
+? deleteMealLog(userId, isNaN(Number(delTargetId)) ? delTargetId : Number(delTargetId), userGistId, githubPat, props, todayStr_) : false;
+if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
+if (!delDone) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
+isEn ? '🗑️ That meal was not found (maybe already deleted). Send 管理 to see the list.' : '🗑️ 找不到這筆（可能已刪除），傳「管理」看最新清單。');
+var delName = (delDone && delDone.dish_name) || (delTarget && delTarget.dish_name) || '';
+var delTime = (delDone && delDone.time) || (delTarget && delTarget.time) || '';
+return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', delName, delTime, [],
+(isEn ? '🗑️ Deleted: ' : '🗑️ 已刪除：') + (delTime ? delTime + ' ' : '') + delName + ' 🐼\n' +
+(isEn ? 'Send 今日 to check the new total.' : '傳「今日」可確認新總計。'));
+}
 // 管理紀錄（清單點選看詳細）
 if (text === '管理' || text === '管理紀錄' || text === '清單' || text === '紀錄' || lower === 'manage') {
 var mLogs = cachedTodayLogs_(todayStr_);
 if (ctx.platform === 'whatsapp' && mLogs.length) {
-// WhatsApp list 上限 10 列：顯示最新 9 餐（編號保留原始序號，詳細 <編號> 可查任一餐）+ 刪除最後一筆
-var mStart = Math.max(0, mLogs.length - 9);
+// WhatsApp list 上限 10 列：顯示最新 8 餐（編號保留原始序號）+ 刪除指定餐點 + 刪除最後一筆
+var mStart = Math.max(0, mLogs.length - 8);
 var mRows = mLogs.slice(mStart).map(function (l, k) {
 return { id: '詳細 ' + (mStart + k + 1), title: (mStart + k + 1) + '. ' + String(l.dish_name || '').slice(0, 20),
 description: (l.time || '') + ' · ' + (Number(l.calories) || 0) + ' kcal' };
 });
+mRows.push({ id: '刪除餐點清單', title: isEn ? '🗑️ Delete a meal' : '🗑️ 刪除指定餐點', description: isEn ? 'Pick the exact meal' : '點選要刪的那一餐' });
 mRows.push({ id: '刪除最後一筆', title: isEn ? 'Delete last' : '刪除最後一筆', description: isEn ? 'Undo last record' : '撤銷上一筆' });
 var mRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
 (isEn ? "📋 Today's meals (" + mLogs.length + ") — tap for detail:" : '📋 今日餐點（共 ' + mLogs.length + ' 餐）— 點選看詳細：') +
-(mLogs.length > 9 ? (isEn ? '\nShowing latest 9; send 詳細 <number> for earlier meals.' : '\n顯示最新 9 餐；較早的傳「詳細 <編號>」查看。') : ''),
+(mLogs.length > 8 ? (isEn ? '\nShowing latest 8; send 詳細 <number> for earlier meals.' : '\n顯示最新 8 餐；較早的傳「詳細 <編號>」查看。') : ''),
 isEn ? 'Meals' : '餐點清單', mRows, props, ctx.tokens);
 if (mRes && mRes.success) { trackSend_(mRes); return cmdDone_(); }
 }
@@ -3904,10 +3986,28 @@ return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', lastMeal.dish_nam
 (isEn ? '🗑️ Deleted last record: ' : '🗑️ 已刪除最後一筆：') + (lastMeal.dish_name || '') + ' 🐼');
 }
 var delMealMatch_ = text.match(/^(?:刪除|移除)\s+(.+)$/);
-if (delMealMatch_ && text.indexOf('刪除所有') !== 0 && text.indexOf('刪除常用') !== 0) {
-if (typeof deleteMealLog === 'function') deleteMealLog(userId, delMealMatch_[1].trim(), userGistId, githubPat, props, todayStr_);
-return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', delMealMatch_[1].trim(), '', [],
-(isEn ? '🗑️ Deleted: ' : '🗑️ 已刪除：') + delMealMatch_[1].trim() + ' 🐼');
+if (delMealMatch_ && text.indexOf('刪除所有') !== 0 && text.indexOf('刪除常用') !== 0 && text.indexOf('刪除指定') !== 0) {
+var delQuery = delMealMatch_[1].trim().replace(/^第\s*(\d+)\s*筆$/, '$1');
+var delLogsBefore = cachedTodayLogs_(todayStr_);
+var delArg = delQuery;
+if (/^\d{1,2}$/.test(delQuery)) {
+var delIdx = Number(delQuery) - 1;
+if (!delLogsBefore[delIdx]) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'No such number' : '沒有這個編號', '', [],
+(isEn ? '🗑️ Only ' + delLogsBefore.length + ' meals today. Send 管理 for the list.' : '🗑️ 今日只有 ' + delLogsBefore.length + ' 餐，傳「管理」看清單。'));
+delArg = delLogsBefore[delIdx].id || delLogsBefore[delIdx].timestamp || delQuery;
+}
+var delResult = (typeof deleteMealLog === 'function')
+? deleteMealLog(userId, isNaN(Number(delArg)) ? delArg : Number(delArg), userGistId, githubPat, props, todayStr_) : false;
+if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
+if (!delResult) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
+(isEn ? '🗑️ No meal matching "' + delQuery + '" today. Send 管理 for the list.' : '🗑️ 今日找不到「' + delQuery + '」，傳「管理」看清單。'));
+var delDish = delResult.dish_name || delQuery;
+var delRemainSame = cachedTodayLogs_(todayStr_).filter(function (l) {
+return String(l.dish_name || '').indexOf(delQuery) >= 0 || String(l.dish_name || '') === String(delDish);
+}).length;
+return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', delDish, delResult.time || '', [],
+(isEn ? '🗑️ Deleted: ' : '🗑️ 已刪除：') + (delResult.time ? delResult.time + ' ' : '') + delDish + ' 🐼' +
+(delRemainSame > 0 ? (isEn ? '\n' + delRemainSame + ' more with the same name remain — send 刪除 ' + delQuery + ' again to remove another.' : '\n還有 ' + delRemainSame + ' 筆同名紀錄，再傳一次「刪除 ' + delQuery + '」可再刪一筆。') : '\n傳「今日」可確認新總計。'));
 }
 // 份量選單 / 自訂倍數（meal 卡倍數選項的入口）
 var portionMenuMatch_ = text.match(/^(?:份量選單|調整份量)\s*(.*)$/);

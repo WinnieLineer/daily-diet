@@ -331,5 +331,22 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   okMonitor ? passed++ : failed++;
 }
 
+// 迴歸（2026-12-14 14:53 WhatsApp 今日總結仍無圖卡＋兩筆牛排飯刪不掉指定筆）：
+{
+  const okOutcome = src.includes('PLATFORM_CARD_LAST_OUTCOME') && src.includes('platformNoteCardOutcome_') && src.includes('lastOutcome');
+  console.log(okOutcome ? '  ✅ 圖卡 outcome 獨立保存、監控可讀（不被其他訊息覆寫）' : '  ❌ 圖卡 outcome 診斷缺失');
+  okOutcome ? passed++ : failed++;
+  const okRetry = src.includes('attempt < 2') && src.includes('wa-media-upload');
+  console.log(okRetry ? '  ✅ WhatsApp 媒體上傳 5xx 重試一次' : '  ❌ 媒體上傳無重試');
+  okRetry ? passed++ : failed++;
+  const okDel = src.includes('刪除餐點清單') && src.includes('刪除指定 ') && src.includes('delRemainSame');
+  console.log(okDel ? '  ✅ WhatsApp 可刪除指定餐點、刪除回覆驗證結果' : '  ❌ 刪除指定餐點流程缺失');
+  okDel ? passed++ : failed++;
+  const db = fs.readFileSync(path.join(ROOT, 'gas', '02_Database.js'), 'utf8');
+  const okDedup = db.includes('近重複去重') && db.includes('10 * 60 * 1000');
+  console.log(okDedup ? '  ✅ 同名近重複餐點去重（10分鐘內熱量差≤15%）' : '  ❌ 近重複去重缺失');
+  okDedup ? passed++ : failed++;
+}
+
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);
 process.exit(failed ? 1 : 0);
