@@ -88,7 +88,7 @@ const ctx = {
 vm.createContext(ctx);
 for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_',
-  'cardRect_', 'cardPanel_', 'cardBand_', 'cardText_', 'cardBarFull_', 'platformCardTemplateId_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_', 'platformRenderCardPng_',
+  'cardRect_', 'cardPanel_', 'cardBand_', 'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformCardTemplateId_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_', 'platformRenderCardPng_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardBody_', 'platformRecommendationCardSpec_']) {
   vm.runInContext(extractFunction(fn), ctx);
 }
@@ -326,7 +326,7 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   const okPending = src.includes('peSub') && src.includes('peLines') && src.includes('目前 ');
   console.log(okPending ? '  ✅ 改熱量/自訂倍數卡帶目前數值與輸入提示' : '  ❌ 待輸入卡內容仍空白');
   okPending ? passed++ : failed++;
-  const okMonitor = src.includes('lastRun.extra');
+  const okMonitor = src.includes('lastFailure') && src.includes('PLATFORM_CARD_LAST_FAILURE');
   console.log(okMonitor ? '  ✅ 監控顯示 cardOutcome breadcrumb' : '  ❌ 監控未顯示 cardOutcome');
   okMonitor ? passed++ : failed++;
 }
@@ -346,6 +346,33 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   const okDedup = db.includes('近重複去重') && db.includes('10 * 60 * 1000');
   console.log(okDedup ? '  ✅ 同名近重複餐點去重（10分鐘內熱量差≤15%）' : '  ❌ 近重複去重缺失');
   okDedup ? passed++ : failed++;
+}
+
+// 迴歸（2026-12-14 15:53 WhatsApp 監控卡截圖）：長標題不截斷、8 列全顯示無「還有1項」、outcome 可見
+{
+  const spec = ctx.platformGenericCardSpec_('🛠️ 系統監控 · 12/14', '86 位總用戶',
+    '今日活躍 13 · 近7天 21 · 綁定 1 · 失敗 19',
+    ['👥 LINE 40 · WA 2 · FB 2 · TG 0 · Web 42',
+     '🔥 今日活躍 13 · 近7天 21（新 5 · 回訪 0 · 未知 16）',
+     '📱 近7天平台 LINE 6 · WA 2 · FB 1 · TG 0 · Web 12',
+     '🍽️ 餐點 今日48 · 7天233 · 訊息 130/518',
+     '⚠️ 失敗 今日19 · 7天27（5.2%）· 本小時0',
+     '🩺 圖卡失敗 15:48 WA card-send-failed「今日總結」',
+     '🕐 最後處理 15:52 whatsapp/received',
+     '🔧 Token WA✓ FB✓ · 最近錯誤 wa-media-upload'],
+    '👥 點「用戶清單」看最近活躍用戶', false, { fullLines: true, maxLines: 8, lineFont: 17 });
+  const boxes = renderAndCheck('監控卡（15:53 截圖情境）', spec);
+  const title = boxes.find(b => b.text.includes('系統監控'));
+  const ok = title && title.text === '🛠️ 系統監控 · 12/14' && !boxes.some(b => b.text.includes('還有')) &&
+    boxes.some(b => b.text.includes('card-send-failed')) && boxes.some(b => b.text.includes('Web 42'));
+  console.log(ok ? '  ✅ 監控標題完整、8列全顯示、outcome 可見' : `  ❌ 監控卡異常: ${boxes.map(b=>b.text).join(' | ')}`);
+  ok ? passed++ : failed++;
+  const okBody = src.includes("return '👇 點按鈕繼續';") && !src.includes("parts.push('*' + spec.footer");
+  console.log(okBody ? '  ✅ 卡片 body 不重複 footer' : '  ❌ body 仍重複 footer');
+  okBody ? passed++ : failed++;
+  const okRetry = src.includes('blob2 = platformRenderCardPng_(spec)') && src.includes('PLATFORM_CARD_OUTCOME_HISTORY');
+  console.log(okRetry ? '  ✅ 圖卡失敗重試+outcome歷史/失敗獨立保存' : '  ❌ 圖卡重試/診斷缺失');
+  okRetry ? passed++ : failed++;
 }
 
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);

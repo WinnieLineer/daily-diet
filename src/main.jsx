@@ -5,6 +5,21 @@ import './index.css'
 import { getOrCreateClientId } from './lib/syncService'
 import { handleIndexedDbServerError } from './db'
 
+// 🔐 管理員免登入 token 先行捕獲：WhatsApp/LINE 內建瀏覽器開啟後台連結時，
+// App 初始化會清理 URL query，lazy 載入的後台元件可能還沒掛載 token 就被清掉
+// （2026-12-14 WhatsApp 點「開啟完整後台」跳登入頁根因）。在任何 effect 前
+// 先存 sessionStorage 並從網址移除，後台掛載後再兌換。
+try {
+  const _params = new URLSearchParams(window.location.search);
+  const _adminToken = _params.get('adminToken');
+  if (_adminToken) {
+    try { sessionStorage.setItem('dd_admin_token', _adminToken); } catch (e) {}
+    _params.delete('adminToken');
+    const _clean = window.location.pathname + (_params.toString() ? '?' + _params.toString() : '') + window.location.hash;
+    window.history.replaceState(null, '', _clean);
+  }
+} catch (e) {}
+
 // 🛡️ Global Query Fallback Safety Net:
 // Ensures legacy cached bundles (e.g. index-DwBJyXbI) referencing bare `query` never throw ReferenceError
 if (typeof window !== 'undefined') {

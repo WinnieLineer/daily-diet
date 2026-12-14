@@ -966,8 +966,12 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      const adminToken = params.get('adminToken');
+      let adminToken = params.get('adminToken');
+      if (!adminToken) {
+        try { adminToken = sessionStorage.getItem('dd_admin_token'); } catch (e) {}
+      }
       if (!adminToken) return;
+      try { sessionStorage.removeItem('dd_admin_token'); } catch (e) {}
       params.delete('adminToken');
       const clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
       window.history.replaceState(null, '', clean);
@@ -982,10 +986,10 @@ export default function LogMonitorDashboard({ onBack, lang = 'zh' }) {
           if (data && data.status === 'ok' && data.authenticated && data.token) {
             await completeAuthentication(data.token, data.userName || DEFAULT_MAINTAINER_USER);
           } else {
-            setAuthError(data?.message || '登入連結已失效，請在 LINE 重新傳「監控」取得新連結');
+            setAuthError(data?.message || '登入連結已失效，請重新傳「監控」取得新連結');
           }
         } catch (e) {
-          setAuthError('登入連結兌換失敗，請在 LINE 重新傳「監控」取得新連結');
+          setAuthError('登入連結兌換失敗，請重新傳「監控」取得新連結');
         }
       })();
     } catch (e) {}

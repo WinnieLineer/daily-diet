@@ -1654,7 +1654,10 @@ function App() {
       const isLogView = checkIsLogRoute();
       if (window.location.search || (currentHash && currentHash.includes('?'))) {
         const targetHash = isLogView ? (currentHash.startsWith('#/admin') || currentHash.startsWith('#/logs') ? currentHash : '#/admin') : currentHash;
-        const cleanUrl = window.location.origin + window.location.pathname + targetHash;
+        // adminToken 不可在此清掉：後台元件 lazy 載入，兌換前清掉會跳登入頁
+        const keepToken = new URLSearchParams(window.location.search).get('adminToken');
+        const cleanUrl = window.location.origin + window.location.pathname +
+          (keepToken ? '?view=admin&adminToken=' + encodeURIComponent(keepToken) : '') + targetHash;
         window.history.replaceState({}, document.title, cleanUrl);
       }
     } catch (err) {

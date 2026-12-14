@@ -172,7 +172,7 @@ check('一般餐點文字不是 admin 指令', ctx.parseAdminCommand_('雞腿便
   const text = ctx.adminMonitorText_(stats);
   check('監控純文字不含後台 URL', !text.includes('view=admin') && !text.includes('http'));
   const spec = ctx.adminMonitorCardSpec_(stats);
-  check('監控卡 lines ≤7 且每列 ≤56 字', spec.lines.length <= 7 && spec.lines.every((l) => l.length <= 56),
+  check('監控卡 lines ≤8 且每列 ≤56 字', spec.lines.length <= 8 && spec.lines.every((l) => l.length <= 56),
     JSON.stringify(spec.lines.map((l) => l.length)));
   check('監控卡不含後台 URL', !JSON.stringify(spec).includes('http'));
   const list = ctx.buildAdminUserList_(makeProps(allProps), 1);
@@ -291,6 +291,16 @@ check('fallback 不再用飲食文案', !src04.includes(": '飲食紀錄已更�
   check('token 一次性，第二次兌換失敗', reuseRes.status === 'error');
   const badRes = JSON.parse(ctx.redeemAdminLoginTokenResponse_('b'.repeat(64), props).text);
   check('錯誤 token 兌換失敗', badRes.status === 'error' && !badRes.token);
+  // WhatsApp 內建瀏覽器免登入（2026-12-14）：token 須在 App 清 URL 前捕獲
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'src/main.jsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
+  const dashSrc = fs.readFileSync(path.join(ROOT, 'src/components/LogMonitorDashboard.jsx'), 'utf8');
+  check('main.jsx 先行捕獲 adminToken 到 sessionStorage',
+    mainSrc.includes("sessionStorage.setItem('dd_admin_token'") &&
+    mainSrc.indexOf('dd_admin_token') < mainSrc.indexOf('createRoot'));
+  check('App 清 URL 保留 adminToken', appSrc.includes('keepToken'));
+  check('後台讀 sessionStorage token 兌換', dashSrc.includes("sessionStorage.getItem('dd_admin_token')"));
+  check('WhatsApp CTA URL 帶 adminToken', src09.includes("ADMIN_DASHBOARD_URL + '&adminToken='"));
 }
 
 
