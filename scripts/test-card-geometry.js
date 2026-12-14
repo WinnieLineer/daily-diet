@@ -73,6 +73,9 @@ const ctx = {
   DriveApp: { getFileById: () => ({ makeCopy: () => ({ getId: () => 'copy1' }), setTrashed() {} }) },
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k === 'PLATFORM_CARD_TEMPLATE_ID' ? 'tmpl1' : null), setProperty() {}, deleteProperty() {} }) },
   platformFetchCardPng_: () => ({ setContentType() {}, setName() {} }),
+  LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+  Utilities: { sleep() {} },
+  CacheService: { getScriptCache: () => ({ put() {} }) },
   platformTrashTempPres_: () => {},
   getTodayDateString: () => '2026-12-11',
   platformGoalTargets_: (g) => ({
@@ -375,6 +378,10 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   const okTmpl = !src.includes("deleteProperty('PLATFORM_CARD_TEMPLATE_ID')") && src.includes('10 * 60 * 1000');
   console.log(okTmpl ? '  ✅ 直式模板暫時失敗不刪 ID、重建鎖僅10分鐘（不退橫式一整天）' : '  ❌ 模板刪除/長鎖仍存在');
   okTmpl ? passed++ : failed++;
+  const okRender = src.includes('lock.waitLock(20000)') && src.includes('attempt < 3') &&
+    src.includes("'render-' + stage") && src.indexOf('var pageId = pres.getSlides()[0].getObjectId();') < src.indexOf('pres.saveAndClose();', src.indexOf('var pageId'));
+  console.log(okRender ? '  ✅ 渲染加固：序列化鎖+3次重試+子階段錯誤+關閉前取ID' : '  ❌ 渲染加固缺失');
+  okRender ? passed++ : failed++;
 }
 
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);

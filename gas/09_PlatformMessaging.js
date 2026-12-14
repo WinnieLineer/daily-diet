@@ -1281,44 +1281,69 @@ cardText_(slide, platformCardFitText_(footerText, 572 / 24), X(64), Y(337), X(57
 * 直式模板可用時畫 4:5 直卡，否則畫改良橫卡。暫存簡報匯出後立即丟垃圾桶。
 */
 function platformRenderCardPng_(spec) {
-var pres = null;
+// 間歇 render 失敗加固（2026-12-14 16:00 今日卡 card-render-failed、16:49 監控卡退文字）：
+// 1) LockService 序列化渲染，避免多人同時 makeCopy/Slides 撞配額
+// 2) 最多 3 次嘗試，退避 0.8s/2s；第 3 次強制橫式（繞開直式範本複製問題）
+// 3) presId/pageId 在 saveAndClose 前取得（關閉後取 ID 會間歇例外）
+// 4) 錯誤記錄子階段（template-copy/draw/save/export）供監控定案
+var lock = null;
+try { lock = LockService.getScriptLock(); lock.waitLock(20000); } catch (lockErr) { lock = null; }
 try {
-var templateId = platformCardTemplateId_();
+var lastErr = null;
+for (var attempt = 0; attempt < 3; attempt++) {
+if (attempt > 0) { try { Utilities.sleep(attempt === 1 ? 800 : 2000); } catch (e) {} }
+var pres = null;
+var stage = 'template';
+try {
+var templateId = attempt < 2 ? platformCardTemplateId_() : '';
 if (templateId) {
 try {
+stage = 'template-copy';
 var copy = DriveApp.getFileById(templateId).makeCopy('DailyDiet-card-temp');
 pres = SlidesApp.openById(copy.getId());
 var pSlide = pres.getSlides()[0];
 var elements = pSlide.getPageElements();
 for (var i = elements.length - 1; i >= 0; i--) elements[i].remove();
+stage = 'draw-portrait';
 platformDrawCardPortrait_(pSlide, spec, pres.getPageWidth(), pres.getPageHeight());
 } catch (portraitErr) {
-console.warn('⚠️ [圖片卡片] 直式渲染失敗，退回橫式：', portraitErr);
+console.warn('⚠️ [圖片卡片] 直式渲染失敗（attempt ' + (attempt + 1) + '），退回橫式：', portraitErr);
 try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
 pres = null;
-/* 直式渲染暫時失敗不刪模板 ID，避免退回橫式一整天 */
 }
 }
 if (!pres) {
+stage = 'create-landscape';
 pres = SlidesApp.create('DailyDiet-card-temp');
+stage = 'draw-landscape';
 platformDrawCardLandscape_(pres.getSlides()[0], spec, pres.getPageWidth(), pres.getPageHeight());
 }
-var slide = pres.getSlides()[0];
-pres.saveAndClose();
+stage = 'save';
 var presId = pres.getId();
-var pageId = slide.getObjectId();
+var pageId = pres.getSlides()[0].getObjectId();
+pres.saveAndClose();
 pres = null;
+stage = 'export';
 var blob = platformFetchCardPng_(presId, pageId);
+if (!blob) { try { Utilities.sleep(1200); } catch (e) {} blob = platformFetchCardPng_(presId, pageId); }
 platformTrashTempPres_(presId);
-if (!blob) return null;
+if (blob) {
 blob.setContentType('image/png');
 blob.setName('daily-diet-card.png');
 return blob;
+}
+lastErr = new Error('png export returned null');
 } catch (err) {
-console.warn('⚠️ [圖片卡片] 生成失敗，退回文字：', err);
-try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'render', error: String(err && err.stack || err).slice(0, 400)}), 86400); } catch (e2) {}
+lastErr = err;
+console.warn('⚠️ [圖片卡片] 生成失敗 attempt ' + (attempt + 1) + ' stage=' + stage + '：', err);
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'render-' + stage, error: String(err && err.stack || err).slice(0, 400)}), 86400); } catch (e2) {}
 try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
+}
+}
+console.warn('⚠️ [圖片卡片] 3 次渲染皆失敗，退回文字：', lastErr);
 return null;
+} finally {
+try { if (lock) lock.releaseLock(); } catch (e) {}
 }
 }
 
