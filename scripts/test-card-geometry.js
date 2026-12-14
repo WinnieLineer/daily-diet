@@ -316,5 +316,20 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   ok ? passed++ : failed++;
 }
 
+// 迴歸（2026-12-14 WhatsApp 餐點卡無圖、改熱量卡空白）：
+// 耗時門檻必須遠大於 AI cascade + Gist 讀寫實際耗時；待輸入卡必須帶目前數值與提示。
+{
+  const gate = /PLATFORM_CARD_MAX_ELAPSED_MS = (\d+)/.exec(src);
+  const okGate = gate && Number(gate[1]) >= 120000;
+  console.log(okGate ? `  ✅ 圖片卡耗時門檻 ${gate[1]}ms（餐點 AI 路徑不會被跳過）` : `  ❌ 圖片卡耗時門檻太小: ${gate && gate[1]}`);
+  okGate ? passed++ : failed++;
+  const okPending = src.includes('peSub') && src.includes('peLines') && src.includes('目前 ');
+  console.log(okPending ? '  ✅ 改熱量/自訂倍數卡帶目前數值與輸入提示' : '  ❌ 待輸入卡內容仍空白');
+  okPending ? passed++ : failed++;
+  const okMonitor = src.includes('lastRun.extra');
+  console.log(okMonitor ? '  ✅ 監控顯示 cardOutcome breadcrumb' : '  ❌ 監控未顯示 cardOutcome');
+  okMonitor ? passed++ : failed++;
+}
+
 console.log(`\n卡片幾何測試：${passed} 通過，${failed} 失敗`);
 process.exit(failed ? 1 : 0);

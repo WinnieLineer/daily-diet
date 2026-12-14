@@ -1476,6 +1476,7 @@ muteHttpExceptions: true
 );
 if (res.getResponseCode() < 200 || res.getResponseCode() >= 300) {
 console.warn('⚠️ [圖片卡片] WhatsApp 媒體上傳失敗 HTTP ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'wa-media-upload', error: 'HTTP ' + res.getResponseCode() + ' ' + String(res.getContentText() || '').slice(0, 200)}), 86400); } catch (e2) {}
 return '';
 }
 return String((JSON.parse(res.getContentText() || '{}') || {}).id || '');
@@ -1586,9 +1587,13 @@ if (!ctx || !ctx.userId) return { success: false, sentChunks: 0, totalChunks: 0,
 // 門檻必須大於 AI 預算（PLATFORM_AI_BUDGET_MS=15s）+ Gist 讀寫存檔時間：
 // 原 18s 門檻讓照片記錄幾乎必然超時（2026-12-14 11:26 WhatsApp 實測
 // 記錄成功但只有文字、無圖片卡），等於照片路徑永遠拿不到卡。
-// 改 40s：typing 已在下方續送刷新 25 秒窗口，卡片生成再數秒仍可接受；
-// 超過 40s 才退文字，避免用戶等太久以為沒回覆。
-var PLATFORM_CARD_MAX_ELAPSED_MS = 40000;
+// 2026-12-14 11:54 WhatsApp 打字記錄實測仍無卡、但點「改熱量」
+// （純指令、近乎即時）有卡：證明渲染/上傳/送出管道是通的，差別只在
+// 餐點路徑要先跑 Gemini cascade（預算只在每次嘗試前檢查，單次 fetch
+// 可遠超 15s）+ 多次 Gist 讀寫，總耗時常 >40s，40s 門檻仍把餐點卡
+// 幾乎全跳過。用戶已等了這麼久，卡片生成再數秒完全可接受，typing
+// 也會在下方續送；門檻改 150s 只擋真正異常的超長處理。
+var PLATFORM_CARD_MAX_ELAPSED_MS = 150000;
 var elapsedMs = ctx.startedAtMs ? (Date.now() - ctx.startedAtMs) : 0;
 if (elapsedMs > 10000) platformSendTyping_(ctx, props);
 platformRunBreadcrumb_(ctx, 'typing-sent'); // 續送 typing，刷新 25 秒窗口
@@ -1602,6 +1607,7 @@ var res = ctx.platform === 'whatsapp'
 if (res && res.success) { ctx.cardOutcome = 'card-sent'; return res; }
 ctx.cardOutcome = 'card-send-failed';
 console.warn('⚠️ [圖片卡片] ' + ctx.platform + ' 卡片傳送失敗，退回文字');
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: ctx.platform + '-card-send', error: String((res && (res.error || res.body)) || '').slice(0, 200)}), 86400); } catch (e2) {}
 } else {
 ctx.cardOutcome = 'card-render-failed';
 }
@@ -2190,7 +2196,7 @@ try {
 var cardRaw = CacheService.getScriptCache().get('PLATFORM_CARD_LAST_ERROR');
 if (cardRaw) {
 var cardErr = JSON.parse(cardRaw);
-stats.cardHealth = { lastErrorTime: String(cardErr.time || ''), stage: String(cardErr.stage || '') };
+stats.cardHealth = { lastErrorTime: String(cardErr.time || ''), stage: String(cardErr.stage || ''), error: String(cardErr.error || '').slice(0, 120) };
 }
 } catch (e) {}
 var allProps = {};
@@ -2299,10 +2305,12 @@ var lines = [
 var healthBits = [];
 if (stats.sendHealth && stats.sendHealth.lastRun) {
 healthBits.push('最後處理 ' + String(stats.sendHealth.lastRun.time || '').slice(5, 16) +
-' ' + String(stats.sendHealth.lastRun.platform || '') + '/' + String(stats.sendHealth.lastRun.stage || ''));
+' ' + String(stats.sendHealth.lastRun.platform || '') + '/' + String(stats.sendHealth.lastRun.stage || '') +
+(stats.sendHealth.lastRun.extra ? ' ' + String(stats.sendHealth.lastRun.extra).slice(0, 40) : ''));
 }
 if (stats.cardHealth && stats.cardHealth.lastErrorTime) {
-healthBits.push('卡片最近錯誤 ' + stats.cardHealth.lastErrorTime.slice(5, 16) + ' ' + stats.cardHealth.stage);
+healthBits.push('卡片最近錯誤 ' + stats.cardHealth.lastErrorTime.slice(5, 16) + ' ' + stats.cardHealth.stage +
+(stats.cardHealth.error ? ' ' + stats.cardHealth.error.slice(0, 60) : ''));
 }
 if (stats.sendHealth && stats.sendHealth.tokensConfigured) {
 healthBits.push('Token WA ' + (stats.sendHealth.tokensConfigured.whatsapp ? '✓' : '✗') +
@@ -3920,8 +3928,25 @@ var peLabel = pendingEdit_.type === 'mult'
 ? (isEn ? '✏️ Edit kcal' : '✏️ 改熱量')
 : (isEn ? '✏️ Edit protein' : '✏️ 改蛋白質');
 var peExample = pendingEdit_.type === 'mult' ? '1.2' : pendingEdit_.type === 'cal' ? '500' : '30';
+// 卡片內容：目前數值 + 輸入提示（舊版 sub/lines 皆空，卡面大片空白，
+// 用戶看不到目前熱量也不知道要輸入什麼，2026-12-14 Winnie 實測）
+var peSub = '';
+try {
+var peLogs = cachedTodayLogs_(todayStr_);
+var peTarget = pendingEdit_.dish
+? peLogs.filter(function (l) { return String(l.baseDishName || l.dish_name || '').indexOf(pendingEdit_.dish) >= 0; }).pop()
+: peLogs[peLogs.length - 1];
+if (peTarget) {
+peSub = isEn
+? ('Now ' + (Number(peTarget.calories) || 0) + ' kcal · protein ' + (Number(peTarget.protein) || 0) + 'g')
+: ('目前 ' + (Number(peTarget.calories) || 0) + ' 大卡 · 蛋白質 ' + (Number(peTarget.protein) || 0) + 'g');
+}
+} catch (peLogErr) { console.warn('⚠️ [平台] 待輸入卡目前數值查詢失敗:', peLogErr); }
+var peLines = [isEn
+? ('✏️ Reply with a number, e.g. "' + peExample + '"')
+: ('✏️ 直接回覆數字即可，例如「' + peExample + '」')];
 return notice_(peLabel,
-pendingEdit_.dish || (isEn ? 'Last meal' : '上一餐'), '', [],
+pendingEdit_.dish || (isEn ? 'Last meal' : '上一餐'), peSub, peLines,
 isEn
 ? '✏️ Just reply with a number, e.g. "' + peExample + '", and I will update this meal 🐼'
 : '✏️ 直接回覆數字即可，例如「' + peExample + '」，我會更新這餐並回新卡片 🐼');
