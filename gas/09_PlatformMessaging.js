@@ -968,7 +968,23 @@ function platformCardTemplateId_() {
 try {
 var props = PropertiesService.getScriptProperties();
 var id = props.getProperty('PLATFORM_CARD_TEMPLATE_ID');
-if (id) return id;
+if (id) {
+// 範本被刪/丟垃圾桶時舊 ID 永遠 makeCopy 失敗，必須自癒重建；
+// 暫時性錯誤（配額/網路）不刪 ID，避免退回橫式一整天。
+try {
+var existing = DriveApp.getFileById(id);
+if (!existing.isTrashed()) return id;
+console.warn('⚠️ [圖片卡片] 直式範本已在垃圾桶，重建範本');
+props.deleteProperty('PLATFORM_CARD_TEMPLATE_ID');
+} catch (verifyErr) {
+if (/not found|does not exist|找不到|不存在/i.test(String(verifyErr && verifyErr.message || verifyErr))) {
+console.warn('⚠️ [圖片卡片] 直式範本 ID 已失效，重建範本：', verifyErr);
+try { props.deleteProperty('PLATFORM_CARD_TEMPLATE_ID'); } catch (e) {}
+// 落到下方立即重建；重建失敗回 '' 走橫式備援
+}
+return id;
+}
+}
 var failedAt = Number(props.getProperty('PLATFORM_CARD_TEMPLATE_FAILED_AT') || 0);
 if (failedAt && Date.now() - failedAt < 10 * 60 * 1000) return '';
 var blob = Utilities.newBlob(Utilities.base64Decode(PLATFORM_CARD_TEMPLATE_B64),
@@ -1275,75 +1291,159 @@ cardText_(slide, platformCardFitText_(footerText, 572 / 24), X(64), Y(337), X(57
 }
 
 /**
+* 橫式畫布：只建立一次並重用（2026-12-14 16:50 起渲染持續失敗深挖）。
+* 舊做法每張卡 makeCopy 直式範本、失敗再 SlidesApp.create 橫式，
+* 外層還會重試渲染，一張卡最多建 6 個暫存簡報；暫存檔只丟垃圾桶
+* 仍佔 Drive 儲存 30 天。訊息量大時先撞 Drive 建立配額/儲存上限，
+* 之後每張卡都 render-failed（重試只會建更多檔、更糟）。
+* 改法：直式範本本身當畫布、橫式畫布建一次存 ID，渲染在鎖內
+* 清空重畫同一份簡報，不再每張卡建新檔；暫存檔定期永久刪除。
+*/
+function platformCardLandscapeCanvasId_() {
+try {
+var props = PropertiesService.getScriptProperties();
+var id = props.getProperty('PLATFORM_CARD_LANDSCAPE_CANVAS_ID');
+if (id) {
+try {
+if (!DriveApp.getFileById(id).isTrashed()) return id;
+props.deleteProperty('PLATFORM_CARD_LANDSCAPE_CANVAS_ID');
+} catch (verifyErr) {
+if (!/not found|does not exist|找不到|不存在/i.test(String(verifyErr && verifyErr.message || verifyErr))) return id;
+try { props.deleteProperty('PLATFORM_CARD_LANDSCAPE_CANVAS_ID'); } catch (e) {}
+}
+}
+var pres = SlidesApp.create('DailyDiet-card-canvas-landscape');
+var newId = pres.getId();
+pres.saveAndClose();
+props.setProperty('PLATFORM_CARD_LANDSCAPE_CANVAS_ID', newId);
+return newId;
+} catch (err) {
+console.warn('⚠️ [圖片卡片] 橫式畫布建立失敗：', err);
+return '';
+}
+}
+
+/** 永久刪除舊暫存簡報（DailyDiet-card-temp），釋放 Drive 儲存；每小時最多一次，失敗強制跑。 */
+function platformCleanupCardTemps_(force) {
+try {
+var cache = CacheService.getScriptCache();
+if (!force && cache.get('PLATFORM_CARD_TEMP_CLEANUP_AT')) return 0;
+cache.put('PLATFORM_CARD_TEMP_CLEANUP_AT', String(Date.now()), 3600);
+var props = PropertiesService.getScriptProperties();
+var keep = {};
+keep[props.getProperty('PLATFORM_CARD_TEMPLATE_ID') || ''] = true;
+keep[props.getProperty('PLATFORM_CARD_LANDSCAPE_CANVAS_ID') || ''] = true;
+var files = DriveApp.getFilesByName('DailyDiet-card-temp');
+var ids = [];
+while (files.hasNext() && ids.length < 100) {
+var f = files.next();
+if (!keep[f.getId()]) ids.push(f.getId());
+}
+var deleted = 0;
+for (var i = 0; i < ids.length; i++) {
+try {
+var res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(ids[i]), {
+method: 'delete',
+headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+muteHttpExceptions: true
+});
+if (res.getResponseCode() < 300) deleted++;
+else DriveApp.getFileById(ids[i]).setTrashed(true);
+} catch (e) {}
+}
+if (deleted) console.log('🧹 [圖片卡片] 已永久刪除 ' + deleted + ' 個暫存簡報');
+return deleted;
+} catch (err) {
+console.warn('⚠️ [圖片卡片] 暫存清理失敗：', err);
+return 0;
+}
+}
+
+/**
 * 把卡片規格畫成一張 Slides 再匯出 PNG blob；失敗回 null（呼叫端退回文字）。
 * spec: {title, subtitle, hero, heroSub, bars:[{label,valueText,pct,color}],
 *        lines:[string], footer}
 * 直式模板可用時畫 4:5 直卡，否則畫改良橫卡。暫存簡報匯出後立即丟垃圾桶。
 */
 function platformRenderCardPng_(spec) {
-// 間歇 render 失敗加固（2026-12-14 16:00 今日卡 card-render-failed、16:49 監控卡退文字）：
-// 1) LockService 序列化渲染，避免多人同時 makeCopy/Slides 撞配額
-// 2) 最多 3 次嘗試，退避 0.8s/2s；第 3 次強制橫式（繞開直式範本複製問題）
-// 3) presId/pageId 在 saveAndClose 前取得（關閉後取 ID 會間歇例外）
-// 4) 錯誤記錄子階段（template-copy/draw/save/export）供監控定案
+// 渲染加固（2026-12-14 16:00 今日卡、16:49/16:50/16:57 監控卡持續 card-render-failed）：
+// 1) LockService 序列化渲染；拿到鎖時重用畫布簡報（直式範本本身/橫式畫布），
+//    不再每張卡 makeCopy/create 新檔，避免撞 Drive 建立配額與儲存上限後全滅
+// 2) 沒拿到鎖（有人正在渲染）才走舊暫存檔路徑，避免同時改同一畫布
+// 3) 最多 3 次嘗試：直式畫布 → 清暫存後直式畫布 → 橫式畫布
+// 4) presId/pageId 在 saveAndClose 前取得；錯誤記錄子階段+例外摘要供監控定案
 var lock = null;
-try { lock = LockService.getScriptLock(); lock.waitLock(20000); } catch (lockErr) { lock = null; }
+var lockHeld = false;
+try { lock = LockService.getScriptLock(); lock.waitLock(20000); lockHeld = true; } catch (lockErr) { lock = null; }
 try {
+platformCleanupCardTemps_(false);
 var lastErr = null;
 for (var attempt = 0; attempt < 3; attempt++) {
 if (attempt > 0) { try { Utilities.sleep(attempt === 1 ? 800 : 2000); } catch (e) {} }
+if (attempt === 1) platformCleanupCardTemps_(true); // 失敗可能因儲存滿，先永久清暫存再試
 var pres = null;
+var presIsCanvas = false;
 var stage = 'template';
 try {
-var templateId = attempt < 2 ? platformCardTemplateId_() : '';
+var portrait = attempt < 2;
+var canvasId = '';
+if (lockHeld) {
+stage = portrait ? 'template-canvas' : 'landscape-canvas';
+canvasId = portrait ? platformCardTemplateId_() : platformCardLandscapeCanvasId_();
+if (canvasId) {
+pres = SlidesApp.openById(canvasId);
+presIsCanvas = true;
+}
+} else if (portrait) {
+var templateId = platformCardTemplateId_();
 if (templateId) {
-try {
 stage = 'template-copy';
 var copy = DriveApp.getFileById(templateId).makeCopy('DailyDiet-card-temp');
 pres = SlidesApp.openById(copy.getId());
-var pSlide = pres.getSlides()[0];
-var elements = pSlide.getPageElements();
-for (var i = elements.length - 1; i >= 0; i--) elements[i].remove();
-stage = 'draw-portrait';
-platformDrawCardPortrait_(pSlide, spec, pres.getPageWidth(), pres.getPageHeight());
-} catch (portraitErr) {
-console.warn('⚠️ [圖片卡片] 直式渲染失敗（attempt ' + (attempt + 1) + '），退回橫式：', portraitErr);
-try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
-pres = null;
 }
 }
 if (!pres) {
 stage = 'create-landscape';
 pres = SlidesApp.create('DailyDiet-card-temp');
-stage = 'draw-landscape';
-platformDrawCardLandscape_(pres.getSlides()[0], spec, pres.getPageWidth(), pres.getPageHeight());
+portrait = false;
 }
+if (presIsCanvas) portrait = pres.getPageHeight() > pres.getPageWidth() * 1.1; // 以畫布實際尺寸決定版面
+var slide = pres.getSlides()[0];
+var elements = slide.getPageElements();
+for (var i = elements.length - 1; i >= 0; i--) elements[i].remove();
+stage = portrait ? 'draw-portrait' : 'draw-landscape';
+if (portrait) platformDrawCardPortrait_(slide, spec, pres.getPageWidth(), pres.getPageHeight());
+else platformDrawCardLandscape_(slide, spec, pres.getPageWidth(), pres.getPageHeight());
+// 版本戳：確保匯出的是本次內容，不是同頁 thumbnail 快取的舊圖
+try { cardText_(slide, String(Date.now() % 100000), pres.getPageWidth() - 70, pres.getPageHeight() - 14, 60, 10, 6, false, '#FFFDF5', SlidesApp.ParagraphAlignment.END); } catch (e) {}
 stage = 'save';
 var presId = pres.getId();
-var pageId = pres.getSlides()[0].getObjectId();
+var pageId = slide.getObjectId();
 pres.saveAndClose();
 pres = null;
 stage = 'export';
 var blob = platformFetchCardPng_(presId, pageId);
 if (!blob) { try { Utilities.sleep(1200); } catch (e) {} blob = platformFetchCardPng_(presId, pageId); }
-platformTrashTempPres_(presId);
+if (!presIsCanvas) platformTrashTempPres_(presId);
 if (blob) {
 blob.setContentType('image/png');
 blob.setName('daily-diet-card.png');
 return blob;
 }
 lastErr = new Error('png export returned null');
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'render-export', error: 'png export returned null (attempt ' + (attempt + 1) + ')'}), 86400); } catch (e2) {}
 } catch (err) {
 lastErr = err;
 console.warn('⚠️ [圖片卡片] 生成失敗 attempt ' + (attempt + 1) + ' stage=' + stage + '：', err);
-try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'render-' + stage, error: String(err && err.stack || err).slice(0, 400)}), 86400); } catch (e2) {}
-try { if (pres) platformTrashTempPres_(pres.getId()); } catch (e) {}
+try { CacheService.getScriptCache().put('PLATFORM_CARD_LAST_ERROR', JSON.stringify({time: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), stage: 'render-' + stage, error: String(err && err.message || err).slice(0, 300)}), 86400); } catch (e2) {}
+try { if (pres && !presIsCanvas) platformTrashTempPres_(pres.getId()); } catch (e) {}
+try { if (pres) pres.saveAndClose(); } catch (e) {}
 }
 }
 console.warn('⚠️ [圖片卡片] 3 次渲染皆失敗，退回文字：', lastErr);
 return null;
 } finally {
-try { if (lock) lock.releaseLock(); } catch (e) {}
+try { if (lock && lockHeld) lock.releaseLock(); } catch (e) {}
 }
 }
 
@@ -1381,7 +1481,7 @@ try {
 var exportRes = UrlFetchApp.fetch(
 'https://docs.google.com/presentation/d/' + encodeURIComponent(presId) +
 '/export/png?id=' + encodeURIComponent(presId) +
-'&pageid=' + encodeURIComponent(pageId),
+'&pageid=' + encodeURIComponent(pageId) + '&cb=' + Date.now(),
 { headers: auth, muteHttpExceptions: true, followRedirects: true }
 );
 if (exportRes.getResponseCode() === 200) {
@@ -2314,6 +2414,10 @@ stats.cardHealth.lastFailure = String(fc.outcome || '');
 stats.cardHealth.lastFailurePlatform = String(fc.platform || '');
 stats.cardHealth.lastFailureTitle = String(fc.title || '');
 }
+try {
+stats.cardHealth.storageUsedGb = Math.round(DriveApp.getStorageUsed() / 1073741824 * 10) / 10;
+stats.cardHealth.storageLimitGb = Math.round(DriveApp.getStorageLimit() / 1073741824 * 10) / 10;
+} catch (e) {}
 if (!stats.cardHealth.lastErrorTime && !stats.cardHealth.lastOutcome && !stats.cardHealth.lastFailure) stats.cardHealth = null;
 } catch (e) {}
 var allProps = {};
@@ -2405,9 +2509,11 @@ var lines = [];
 var ch = stats.cardHealth;
 // 圖卡失敗診斷優先顯示，永遠不被藏在未顯示項目裡
 if (ch && ch.lastFailure) {
+var errSummary = ch.error ? String(ch.error).split('\n')[0].replace(/\s+/g, ' ').slice(0, 70) : '';
 lines.push('🩺 圖卡失敗 ' + String(ch.lastFailureTime || '').slice(11, 16) + ' ' +
 (ch.lastFailurePlatform === 'whatsapp' ? 'WA' : ch.lastFailurePlatform) + ' ' + ch.lastFailure +
-(ch.lastFailureTitle ? '「' + ch.lastFailureTitle.replace(/^[^\u4e00-\u9fffA-Za-z]+/, '').slice(0, 8) + '」' : ''));
+(ch.lastFailureTitle ? '「' + ch.lastFailureTitle.replace(/^[^\u4e00-\u9fffA-Za-z]+/, '').slice(0, 8) + '」' : '') +
+(ch.stage ? ' · ' + ch.stage : '') + (errSummary ? '：' + errSummary : ''));
 } else if (ch && ch.lastOutcome) {
 lines.push('🩺 圖卡 ' + String(ch.lastOutcomeTime || '').slice(11, 16) + ' ' +
 (ch.lastOutcomePlatform === 'whatsapp' ? 'WA' : ch.lastOutcomePlatform) + ' ' + ch.lastOutcome);
@@ -2431,6 +2537,7 @@ tail.push('Token WA' + (stats.sendHealth.tokensConfigured.whatsapp ? '✓' : '�
 ' FB' + (stats.sendHealth.tokensConfigured.messenger ? '✓' : '✗'));
 }
 if (ch && ch.lastErrorTime) tail.push('最近錯誤 ' + ch.stage);
+if (ch && ch.storageLimitGb) tail.push('Drive ' + ch.storageUsedGb + '/' + ch.storageLimitGb + 'GB');
 if (stats.recentFailures && stats.recentFailures.length) tail.push('最近失敗 ' + stats.recentFailures[0].slice(6));
 if (tail.length) lines.push('🕐 ' + tail.join(' · '));
 return lines.slice(0, 7);
