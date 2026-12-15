@@ -1250,12 +1250,12 @@ return '';
 function cardBarFull_(slide, X, Y, x, y, w, bar, font, trackH) {
 cardText_(slide, platformCardFitText_(bar.label, 200 / font), X(x), Y(y), X(200), Y(font + 8), font, true, '#18181B');
 cardText_(slide, platformCardFitText_(bar.valueText, 300 / font), X(x + w - 300), Y(y), X(300), Y(font + 8), font, false, '#52525B', SlidesApp.ParagraphAlignment.END);
-var ty = y + font + 14;
+var ty = y + font + 18; // 標籤與軌道留白（2026-12-15 截圖：標籤貼軌道太緊）
 cardPanel_(slide, X(x - 4), Y(ty - 4), X(w + 8), Y(trackH + 8), X((trackH + 8) / 2), '#000000');
 cardPanel_(slide, X(x), Y(ty), X(w), Y(trackH), X(trackH / 2), '#F4F4F5');
 var fillW = Math.max(trackH, Math.round(w * platformCardPct_(bar.pct, 1)));
 cardPanel_(slide, X(x), Y(ty), X(fillW), Y(trackH), X(trackH / 2), bar.color);
-return font + 14 + trackH + 8;
+return font + 18 + trackH + 8;
 }
 
 /**
@@ -1459,15 +1459,15 @@ var pillH = pillText ? 48 : 0;
 var illusKind = spec.illustration ||
 ((sparse && !bars.length) ? platformCardIllustrationKind_((spec.title || '') + ' ' + (spec.hero || '')) : '');
 var illusH = illusKind ? (spec.illustration ? 196 : 244) : 0; // 稀疏卡插圖更大，填滿留白
-var barH = bars.length ? bars.length * (25 + 14 + 23 + 8) + (bars.length - 1) * 16 : 0;
+var barH = bars.length ? bars.length * (25 + 18 + 23 + 8) + (bars.length - 1) * 16 : 0;
 var footerH = footerText ? 62 : 0;
 
 // 餐點列：粉彩膠囊列，字級由大到小試到放得下（下限 20），放不下的列收成「還有 N 項」
 var top = 142;
-var bottom = 840; // 上下邊距對稱（標題帶下 20、卡底上 26），末列不貼邊
+var bottom = 848; // 卡內底 862，末列留 14 安全距不貼邊（2026-12-15 截圖末列被裁）
 var fixedH = illusH + heroH + (subH ? subH + 10 : 0) + (pillH ? pillH : 0) + barH + footerH;
 var blockCount = (illusH ? 1 : 0) + (heroH ? 1 : 0) + (pillH ? 1 : 0) + (bars.length ? 1 : 0) + (lines.length ? 1 : 0) + (footerH ? 1 : 0);
-var minGap = 14;
+var minGap = 10;
 var lineFont = spec.lineFont ? spec.lineFont + 3 : (sparse ? 30 : 26);
 if (spec.fullLines && !spec.lineFont) lineFont = 27;
 if (lines.length >= 6) lineFont = Math.min(lineFont, 25);
@@ -1475,21 +1475,23 @@ var shown = [];
 var linesH = 0;
 var chipGap = 12;
 function layoutLines_(f) {
-var rowH = Math.round(f * 1.44);
+var rowH = Math.round(f * 1.36);
 var out = [];
 var total = 0;
 for (var i = 0; i < lines.length; i++) {
-var rows = Math.min(3, platformCardWrapLines_(lines[i], 512, f)); // 以較窄寬估列數，預留高度防裁切
+var rows = Math.min(3, platformCardWrapLines_(lines[i], 720, f)); // 實際文字寬 536；720 依截圖實測字寬抵銷 1.12 安全係數的雙重保守（2026-12-15 截圖：單行餐列被估成 2 行，列高死空間）
 // 多行列上下內距隨行數增加（2026-12-15 截圖：三行評論末行貼黃框底邊被裁）。
 // Slides 文字盒有內縮、字形實際高度大於行高估算，末行下方需額外安全距；
 // 單行列維持原 13/13，今日餐列高度不變。
-var padTop = 13 + (rows - 1) * 3;
-var padBottom = 13 + (rows - 1) * 10;
+var padTop = 10 + (rows - 1) * 3;
+var padBottom = 10 + (rows - 1) * 15;
 var chipH = rows * rowH + padTop + padBottom;
 var isLast = i === lines.length - 1;
+var moreH = rowH + 20;
 if (out.length && top + fixedH + minGap * Math.max(0, blockCount - 1) + total + chipH > bottom) {
-out.push({ text: '…還有 ' + (lines.length - i) + ' 項', rows: 1, chipH: rowH + 26, padTop: 13, more: true });
-total += rowH + 26;
+// 「還有 N 項」列本身高度+間距也要算進總高，否則末列貼邊被卡框裁切（2026-12-15 截圖）
+out.push({ text: '…還有 ' + (lines.length - i) + ' 項', rows: 1, chipH: moreH, padTop: 10, more: true });
+total += moreH; // total 已含前列後間距
 return { shown: out, total: total, dropped: true };
 }
 out.push({ text: spec.fullLines ? String(lines[i]) : platformCardSentenceTruncate_(lines[i], 72), rows: rows, chipH: chipH, padTop: padTop });
@@ -1554,7 +1556,7 @@ var dotColors = ['#F59E0B', '#3B82F6', '#EC4899', '#06B6D4', '#22C55E', '#EF4444
 var dotCy = y + shown[j].padTop + Math.round(lineFont * 0.75); // 圓點對齊首行文字光學中心（含文字盒內縮）
 cardPanel_(slide, X(76), Y(dotCy - 9), X(18), Y(18), X(9), '#000000');
 cardPanel_(slide, X(79), Y(dotCy - 6), X(12), Y(12), X(6), dotColors[j % dotColors.length]);
-cardText_(slide, shown[j].text, X(106), Y(y + shown[j].padTop), X(536), Y(shown[j].rows * Math.round(lineFont * 1.44)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
+cardText_(slide, shown[j].text, X(106), Y(y + shown[j].padTop), X(536), Y(shown[j].rows * Math.round(lineFont * 1.36)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
 y += shown[j].chipH + chipGap;
 }
 y += gap - chipGap;
@@ -1945,7 +1947,7 @@ title: (isEn ? '📊 Daily Summary' : '📊 今日總結') + ' · ' + dateStr.sl
 subtitle: '🐼 DAILY DIET',
 hero: totals.cal + ' / ' + targets.cal,
 heroSub: (isEn ? 'carbs ' : '碳水 ') + totals.carb + 'g · ' + (isEn ? 'fat ' : '脂肪 ') + totals.fat + 'g',
-lineFont: 22,
+lineFont: 24, // 餐列字放大填滿列高（2026-12-15 截圖：字小列高）
 bars: [
 { label: isEn ? 'Calories' : '熱量', valueText: totals.cal + ' / ' + targets.cal + (isEn ? ' kcal' : ' 大卡'), pct: platformCardPct_(totals.cal, targets.cal), color: remain >= 0 ? '#16A34A' : '#E11D48' },
 { label: isEn ? 'Protein' : '蛋白質', valueText: totals.pro + ' / ' + targets.pro + 'g', pct: platformCardPct_(totals.pro, targets.pro), color: '#2563EB' },

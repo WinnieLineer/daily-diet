@@ -75,7 +75,7 @@ function check(name, spec, portrait) {
     if (a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H) problems.push(`文字出界 "${a.text.slice(0, 18)}"`);
     // 估高：列數 × 字級 × 1.44 不得超過盒高 + 6 容差（裁切防線）
     if (a.size) {
-      const rows = ctx.platformCardWrapLines_(a.text, a.w, a.size);
+      const rows = ctx.platformCardWrapLines_(a.text, a.w * 1.34, a.size); // 與版面估行同基準（實際字寬證據）
       if (rows * a.size * 1.38 > a.h + 10 && a.h > 30) problems.push(`文字可能裁切 "${a.text.slice(0, 18)}" rows=${rows} size=${a.size} boxH=${Math.round(a.h)}`);
     }
     for (let j = i + 1; j < boxes.length; j++) {
@@ -114,6 +114,19 @@ const cases = [
   ['今日 0餐', ctx.platformDailyCardSpec_([], goals, false)],
   ['今日 1餐', ctx.platformDailyCardSpec_(meals6.slice(0, 1), goals, false)],
   ['今日 6餐(Winnie情境)', ctx.platformDailyCardSpec_(meals6, goals, false)],
+  // 2026-12-15 17:43 Winnie 截圖原案：8餐今日卡末列被卡框裁、餐列死空間、字小
+  ['今日8餐(截圖原案)', ctx.platformDailyCardSpec_([
+    meal('09:57','馬修優格蘋果百香優格飲',180,6), meal('10:27','五佶國際四寶堅果',118,5),
+    meal('11:12','加賀藩御用金箔玉達和菓子',127,3), meal('12:39','小杯拿鐵',120,6),
+    meal('12:41','喝水 500ml',0,0), meal('12:44','喝水 500ml',0,0),
+    meal('16:45','奶油焗烤燉飯',750,18), meal('16:45','鮮剖純椰子汁',71,1)], goals, false)],
+  ['今日長菜名8餐', ctx.platformDailyCardSpec_([
+    meal('09:57','超級無敵豪華海陸雙拼起司瀑布牛肉丼飯加溫泉蛋',980,45),
+    meal('10:27','馬修嚴選莓果優格飲蘋果百香果風味限定版',180,6),
+    meal('11:12','加賀藩御用金箔玉達和菓子抹茶紅豆雙餡',127,3),
+    meal('12:39','小杯拿鐵',120,6), meal('13:00','越南牛肉河粉',550,25),
+    meal('15:00','含糖綠豆湯罐頭',340,2), meal('16:45','奶油焗烤燉飯',750,18),
+    meal('17:00','鮮剖純椰子汁',71,1)], goals, false)],
   ['今日 16餐', ctx.platformDailyCardSpec_(Array.from({ length: 16 }, (_, i) => meals6[i % 6]), goals, false)],
   ['今日英文', ctx.platformDailyCardSpec_(meals6, goals, true)],
   ['餐點記錄', ctx.platformMealCardSpec_({ ...meals6[5], panda_comment: '蛋白質不錯，晚餐清淡一點就好，記得喝水喔' }, meals6, goals, false)],
@@ -144,6 +157,19 @@ const cases = [
   ['空通用卡', G('🐼 Daily Diet', '你好', '', [], '', false)],
 ];
 for (const [name, spec] of cases) { check(name + ' 直式', spec, true); check(name + ' 橫式', spec, false); }
+// 今日卡排版斷言（2026-12-15 截圖）：末列不貼卡底、單行餐列不被估成雙行死空間、餐列字級>=24
+{
+  const spec = cases.find(c => c[0] === '今日8餐(截圖原案)')[1];
+  boxes = []; shapes = [];
+  ctx.platformDrawCardPortrait_(slideStub, spec, 720, 900);
+  const mealBoxes = boxes.filter(b => /大卡·蛋白質|還有/.test(b.text));
+  const lastBottom = Math.max(...mealBoxes.map(b => b.y + b.h));
+  const okLayout = mealBoxes.length === 4 && lastBottom <= 838 &&
+    mealBoxes.every(b => b.size >= 24 && b.h <= 42);
+  console.log(okLayout ? '  ✅ 今日8餐排版：末列離卡底有距、單行列高緊湊、字級>=24'
+    : '  ❌ 今日8餐排版異常 ' + JSON.stringify(mealBoxes.map(b => [b.text.slice(0,12), Math.round(b.y), Math.round(b.h), b.size])));
+  okLayout ? passed++ : failed++;
+}
 // 監控卡內容斷言：5列、診斷第一、細節在卡下文字不重複
 {
   const spec = ctx.adminMonitorCardSpec_(stats);
@@ -252,7 +278,7 @@ for (const [cmd, spec] of cmdMap) {
   const okType = src.includes('var dotCy = y + shown[j].padTop + Math.round(lineFont * 0.75)') &&
     src.includes('cardText_(slide, heroText, X(52), Y(y), X(616)') &&
     src.includes('cardBarFull_(slide, X, Y, 56, y, 608') &&
-    src.includes('var padBottom = 13 + (rows - 1) * 10;');
+    src.includes('var padBottom = 10 + (rows - 1) * 15;');
   console.log(okType ? '  ✅ 卡面排版：內容欄對齊、圓點對齊首行、多行列底部安全距' : '  ❌ 卡面排版接線缺失');
   okType ? passed++ : failed++;
   okFlow ? passed++ : failed++;
