@@ -42,17 +42,18 @@ const ctx = { console, PLATFORM_CARD_FONT: 'Noto Sans TC', PLATFORM_CARD_HEAD_FO
     ParagraphAlignment: { START: 'START', END: 'END', CENTER: 'CENTER' }, ContentAlignment: { TOP: 'TOP' } },
   getTodayDateString: () => '2026-12-14',
   platformGoalTargets_: (g) => ({ cal: (g && g.calories) || 1495, pro: (g && g.protein) || 130, wat: (g && g.water) || 2275, carb: 187, fat: 50 }),
+  sendWhatsAppList_: (phone, body, btn, rows) => { ctx._quickList = { phone, body, btn, rows }; return { success: true }; },
   platformSumTotals_: (logs) => (logs || []).reduce((t, l) => ({ cal: t.cal + (l.calories || 0), pro: t.pro + (l.protein || 0),
     carb: t.carb + (l.carbs || 0), fat: t.fat + (l.fat || 0), wat: t.wat + (l.water || 0) }), { cal: 0, pro: 0, carb: 0, fat: 0, wat: 1310 }),
 };
 vm.createContext(ctx);
 for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_', 'cardRect_', 'cardPanel_', 'cardBand_',
-  'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_',
+  'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformCardIllustrationKind_', 'cardEllipse_', 'cardDrawIllustration_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardSpec_',
   'platformCleanBaseName_', 'platformPortionActions_', 'platformParseCalProInput_', 'platformEditCalProTemplate_',
   'platformDeleteMealRows_', 'platformManageMealRows_', 'platformMealActionRows_', 'platformRecentMealRows_',
-  'platformMainActions_', 'platformContextActions_',
+  'platformMainActions_', 'platformContextActions_', 'platformQuickMenuRows_', 'sendPlatformQuickMenu_',
   'platformWhatsAppPrefillUrl_', 'platformWhatsAppCtaPayload_',
   'adminPlatformCountsText_', 'adminMonitorLines_', 'adminMonitorCardLines_', 'adminMonitorDetailText_', 'adminMonitorCardSpec_'])
   vm.runInContext(extractFunction(fn), ctx);
@@ -117,6 +118,10 @@ const cases = [
   ['今日英文', ctx.platformDailyCardSpec_(meals6, goals, true)],
   ['餐點記錄', ctx.platformMealCardSpec_({ ...meals6[5], panda_comment: '蛋白質不錯，晚餐清淡一點就好，記得喝水喔' }, meals6, goals, false)],
   ['餐點長菜名', ctx.platformMealCardSpec_({ time: '19:30', dish_name: '超級無敵豪華海陸雙拼起司瀑布牛肉丼飯加溫泉蛋與味噌湯套餐', calories: 980, protein: 45, panda_comment: '這一餐熱量比較高，明天早餐輕一點' }, meals6, goals, false)],
+  // 2026-12-15 Winnie 截圖原案：三行評論末行「優質蛋白質唷！」貼黃框底邊被裁
+  ['餐點三行評論(截圖原案)', ctx.platformMealCardSpec_({ time: '12:39', dish_name: '小杯拿鐵', calories: 120, protein: 6, carbs: 10, fat: 6,
+    panda_comment: '喝杯拿鐵好好放鬆一下好棒！今天已累積545大卡，蛋白質還有110g，晚餐可以多吃點優質蛋白質唷！' },
+    [{ calories: 545, protein: 20, carbs: 72, fat: 28, water: 490 }], goals, false)],
   ['監控(診斷優先5列)', ctx.adminMonitorCardSpec_(stats)],
   ['說明 help', G('🐼 全部功能 (WhatsApp)', '傳照片或打食物名稱就能記錄', '點「功能選單」用點的，不用打字',
     ['📊 今日 · 管理 · 詳細 · 刪除最後一筆', '🍽️ 建議吃什麼 · 喝水 500 · 體重 65', '📈 週報 · 昨天 · 體重趨勢',
@@ -244,11 +249,11 @@ for (const [cmd, spec] of cmdMap) {
     dbSrc.includes('function stashUndoMeal_') && dbSrc.includes('!meal._forceNew') &&
     lineSrc.includes("payload.action === 'undoDelete'") && lineSrc.includes("payload.action === 'repeatMeal'");
   console.log(okFlow ? '  ✅ 流程接線：管理中心、直接刪+復原、編輯復原、再記/最近、LINE 對等' : '  ❌ 流程接線缺失');
-  const okType = src.includes('var dotCy = y + chipPad / 2 + Math.round(lineFont * 0.60)') &&
+  const okType = src.includes('var dotCy = y + shown[j].padTop + Math.round(lineFont * 0.75)') &&
     src.includes('cardText_(slide, heroText, X(52), Y(y), X(616)') &&
     src.includes('cardBarFull_(slide, X, Y, 56, y, 608') &&
-    src.includes('var chipPad = 26;');
-  console.log(okType ? '  ✅ 卡面排版：內容欄對齊、圓點對齊首行、餐列內距一致' : '  ❌ 卡面排版接線缺失');
+    src.includes('var padBottom = 13 + (rows - 1) * 10;');
+  console.log(okType ? '  ✅ 卡面排版：內容欄對齊、圓點對齊首行、多行列底部安全距' : '  ❌ 卡面排版接線缺失');
   okType ? passed++ : failed++;
   okFlow ? passed++ : failed++;
   // wa.me CTA 預填（2026-12-15 Winnie：點選直接帶字，不要複製貼上）
@@ -275,5 +280,54 @@ for (const [cmd, spec] of cmdMap) {
   console.log(okCtaFlow ? '  ✅ 流程接線：改熱量蛋白質送 CTA 預填按鈕、範本訊息保留備援' : '  ❌ CTA 流程接線缺失');
   okCtaFlow ? passed++ : failed++;
 }
+// 三行評論幾何斷言（2026-12-15 截圖原案）：末行距黃框底邊有安全距、圓點對齊首行
+{
+  const spec = cases.find(([n]) => n.startsWith('餐點三行評論'))[1];
+  for (const portrait of [true, false]) {
+    boxes = []; shapes = [];
+    portrait ? ctx.platformDrawCardPortrait_(slideStub, spec, 720, 900)
+             : ctx.platformDrawCardLandscape_(slideStub, spec, 720, 405);
+    const comment = boxes.find(b => b.text.includes('優質蛋白質唷'));
+    const rows = comment ? ctx.platformCardWrapLines_(comment.text, comment.w, comment.size) : 0;
+    // 黃框外框：直式 x=52 w=616、橫式 x=36 w=648 的黑面板拼圖（排除整張卡外框），取涵蓋評論盒的最底邊
+    const chipBottom = comment ? Math.max(...shapes
+      .filter(s => s.x >= 36 && s.w <= 660 && s.h < 300 && s.x <= comment.x &&
+        s.x + s.w >= comment.x + comment.w - 60 && s.y <= comment.y && s.y > comment.y - 60)
+      .map(s => s.y + s.h)) : 0;
+    const clearance = comment ? chipBottom - (comment.y + comment.h) : 0;
+    // 圓點：評論列左側小圓（直式 18x18、橫式 14x14），中心應近首行光學中心
+    const dot = comment && shapes.find(s => s.type === 'ELLIPSE' && s.w <= 18 && s.x < comment.x && Math.abs(s.y - comment.y) < 40);
+    const dotCy = dot ? dot.y + dot.h / 2 : -999;
+    const firstLineCy = comment ? comment.y + comment.size * 0.75 : 0;
+    const ok = !!comment && (portrait ? rows === 3 : rows >= 2) &&
+      clearance >= (portrait ? 24 : 16) && Math.abs(dotCy - firstLineCy) <= 3;
+    console.log(ok ? `  ✅ 三行評論${portrait ? '直式' : '橫式'}：${rows}行、末行距框底 ${Math.round(clearance)}px、圓點對齊首行（誤差 ${Math.abs(dotCy - firstLineCy).toFixed(1)}px）`
+      : `  ❌ 三行評論${portrait ? '直式' : '橫式'}異常 rows=${rows} clearance=${Math.round(clearance)} dotCy=${dotCy} firstLineCy=${firstLineCy}`);
+    ok ? passed++ : failed++;
+  }
+}
+
+  // 常駐快速選單（2026-12-15 Winnie：WhatsApp 按鈕點一次變灰，要反覆點/隨時加水）
+  const qRows = ctx.platformQuickMenuRows_(false);
+  const qIds = qRows.map(r => r.id);
+  const okQuickRows = qRows.length <= 10 &&
+    ['今日', '喝水 250', '喝水 500', '管理紀錄', '功能選單'].every(id => qIds.includes(id)) &&
+    qRows.every(r => r.title.length <= 24 && r.description.length <= 72);
+  console.log(okQuickRows ? '  ✅ 快速選單列：今日/喝水250/500/管理紀錄/功能選單，標籤在 WhatsApp list 上限內' : '  ❌ 快速選單列異常 ' + JSON.stringify(qIds));
+  okQuickRows ? passed++ : failed++;
+  const qCtx = { platform: 'whatsapp', userId: 'WA:886900000000', tokens: {} };
+  ctx._quickList = null;
+  const q1 = ctx.sendPlatformQuickMenu_(qCtx, false, null);
+  const q2 = ctx.sendPlatformQuickMenu_(qCtx, false, null);
+  const okQuickSend = q1 && q1.success && q2 === null && ctx._quickList &&
+    ctx._quickList.btn === '⚡ 快速選單' && /變灰/.test(ctx._quickList.body) && /喝水 250/.test(ctx._quickList.body) &&
+    ctx.sendPlatformQuickMenu_({ platform: 'messenger', userId: 'FB:1' }, false, null) === null;
+  console.log(okQuickSend ? '  ✅ 快速選單補發：WhatsApp 每則只補一次、說明灰按鈕與打字加水、Messenger 不補' : '  ❌ 快速選單補發異常');
+  okQuickSend ? passed++ : failed++;
+  const okQuickFlow = src.includes('sendPlatformQuickMenu_(ctx, isEn, props);') &&
+    src.includes('!/^(功能選單|menu:|說明|help|歡迎|中文|english|監控|用戶清單') &&
+    (src.match(/sendPlatformQuickMenu_\(ctx, isEn, props\)/g) || []).length >= 3;
+  console.log(okQuickFlow ? '  ✅ 流程接線：指令結尾/餐點確認/閒聊皆補快速選單，選單與待輸入不重複補' : '  ❌ 快速選單接線缺失');
+  okQuickFlow ? passed++ : failed++;
 console.log(`\n全卡種回歸測試：${passed} 通過，${failed} 失敗（${cases.length} 種卡 × 直/橫式 + 內容斷言）`);
 process.exit(failed ? 1 : 0);

@@ -93,7 +93,7 @@ const ctx = {
 vm.createContext(ctx);
 for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'platformCardPct_', 'platformCardTextUnits_',
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_',
-  'cardRect_', 'cardPanel_', 'cardBand_', 'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformCardTemplateId_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_', 'platformCardLandscapeCanvasId_', 'platformCleanupCardTemps_', 'platformRenderCardPng_',
+  'cardRect_', 'cardPanel_', 'cardBand_', 'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformCardTemplateId_', 'platformCardIllustrationKind_', 'cardEllipse_', 'cardDrawIllustration_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_', 'platformCardLandscapeCanvasId_', 'platformCleanupCardTemps_', 'platformRenderCardPng_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardBody_', 'platformRecommendationCardSpec_']) {
   vm.runInContext(extractFunction(fn), ctx);
 }

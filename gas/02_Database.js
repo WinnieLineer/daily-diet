@@ -817,7 +817,7 @@ function saveMealLogInternal_(userId, meal, userGistId, pat, props, opts) {
       });
       if (dupIdx !== -1) existingIdx = dupIdx;
     }
-    if (existingIdx === -1 && meal.dish_name && isWaterDish_(meal.dish_name)) {
+    if (existingIdx === -1 && !meal._forceNew && meal.dish_name && isWaterDish_(meal.dish_name)) { // _forceNew（快速選單連點加水）不合併，每次都累加
       const isRecentWater = logs.findIndex(l =>
         l.dish_name && isWaterDish_(l.dish_name) &&
         (Math.abs((Number(l.timestamp || l.id) || 0) - (Number(meal.timestamp || mealId) || 0)) < 3 * 60 * 1000 || l.time === meal.time)

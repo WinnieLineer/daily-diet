@@ -605,6 +605,54 @@ function platformWhatsAppActions_() {
 return platformMainActions_().slice(0, 3);
 }
 
+/**
+* 常駐快速選單列（2026-12-15 Winnie：WhatsApp 按鈕點一次就灰掉，
+* 要能反覆點、隨時加水，像 LINE rich menu）。
+* WhatsApp 沒有 rich menu / 常駐選單，互動按鈕與 list 點選後
+* 在用戶端會變灰不可再點（平台行為，無法解除）；Flows / catalog
+* 也不是常駐選單且需額外 Meta 設定。最佳解：每則回覆結尾補發
+* 一則全新的快速選單 list，永遠有最新一組可點；喝水列每次重發，
+* 點完下一則回覆又有一組，可連續加水。
+*/
+function platformQuickMenuRows_(isEn) {
+var quick = isEn ? 'Quick menu' : '快速選單';
+var more = isEn ? 'More' : '更多';
+return [
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', section: quick,
+description: isEn ? 'Daily totals & progress' : '今日總計與進度' },
+{ id: '喝水 250', title: isEn ? '💧 Water +250' : '💧 喝水 +250', section: quick,
+description: isEn ? 'Log 250ml, tap again anytime' : '記錄 250ml，可反覆點' },
+{ id: '喝水 500', title: isEn ? '💧 Water +500' : '💧 喝水 +500', section: quick,
+description: isEn ? 'Log 500ml, tap again anytime' : '記錄 500ml，可反覆點' },
+{ id: '管理紀錄', title: isEn ? '📋 Manage' : '📋 管理紀錄', section: quick,
+description: isEn ? 'Edit or delete any meal today' : '改或刪今日任一餐' },
+{ id: '建議吃什麼', title: isEn ? '🍽️ What to eat' : '🍽️ 建議吃什麼', section: more,
+description: isEn ? 'Next meal ideas' : '下一餐建議' },
+{ id: '最近餐點', title: isEn ? '🕘 Recent meals' : '🕘 最近餐點', section: more,
+description: isEn ? 'One-tap re-log' : '一鍵再記吃過的' },
+{ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單', section: more,
+description: isEn ? 'All features' : '全部功能' }
+];
+}
+
+/**
+* 補發全新快速選單（WhatsApp 限定；Messenger quick reply 與
+* Telegram inline 本來就可反覆點，不需補發）。同一則訊息只補一次
+* （ctx._quickMenuSent 防重複）。失敗不影響主回覆成敗判定，
+* 避免平台重試造成主回覆重送。
+*/
+function sendPlatformQuickMenu_(ctx, isEn, props) {
+if (!ctx || ctx.platform !== 'whatsapp' || ctx._quickMenuSent) return null;
+ctx._quickMenuSent = true;
+var body = isEn
+? '⚡ Quick menu (fresh buttons every reply — WhatsApp greys out tapped buttons, so use this newest set; typing 喝水 250 anytime also works)'
+: '⚡ 快速選單（每則回覆都附全新按鈕：WhatsApp 點過的按鈕會變灰，用最新這組就好；隨時打字「喝水 250」也可以）';
+var res = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), body,
+isEn ? '⚡ Quick menu' : '⚡ 快速選單', platformQuickMenuRows_(isEn), props, ctx.tokens);
+if (!res || !res.success) console.warn('⚠️ [WhatsApp] 快速選單補發失敗，主回覆已送出');
+return res;
+}
+
 /** 去掉倍數前綴/後綴，取得餐點原名（倍數指令定位用）。 */
 function platformCleanBaseName_(meal) {
 var raw = String((meal && (meal.baseDishName || meal.dish_name)) || '');
@@ -1217,6 +1265,146 @@ return font + 14 + trackH + 8;
 * 黃色標題帶、hero、膠囊、全寬進度條、粉彩餐點列，區塊間距均分剩餘留白，
 * 字級以手機寬度一眼可讀為準（內文 25-27、進度條標籤/數值 27、軌道 30）。
 */
+/**
+* 餐飲插圖（2026-12-15 Winnie：建議卡標題與首選間大片留白，
+* 加主視覺風格餐飲圖示意）。Slides 形狀拼 neo-brutalism 插圖：
+* 粗黑框、硬陰影、粉彩色，與卡面同一語言。kind 依建議首選分類：
+* chicken/egg/fish/salad/noodle/soup/water/weight/panda。
+* (cx, cy) 為插圖中心（設計座標），整體約 300x190。
+*/
+function platformCardIllustrationKind_(text) {
+var t = String(text || '');
+if (/雞|chicken/i.test(t)) return 'chicken';
+if (/蛋|egg/i.test(t)) return 'egg';
+if (/魚|鮭|蝦|fish|salmon/i.test(t)) return 'fish';
+if (/沙拉|salad|蔬菜|青菜/i.test(t)) return 'salad';
+if (/麵|noodle|拉麵|烏龍/i.test(t)) return 'noodle';
+if (/湯|soup|味噌/i.test(t)) return 'soup';
+if (/喝水|water|💧/i.test(t)) return 'water';
+if (/體重|weight|⚖️/i.test(t)) return 'weight';
+return 'panda';
+}
+function cardEllipse_(slide, X, Y, cx, cy, w, h, fill) {
+cardPanel_(slide, X(cx - w / 2), Y(cy - h / 2), X(w), Y(h), X(Math.min(w, h) / 2), fill);
+}
+function cardDrawIllustration_(slide, X, Y, cx, cy, kind) {
+// 盤子：硬陰影 + 黑框 + 白盤 + 粉彩內圈（所有 kind 共用底座）
+cardEllipse_(slide, X, Y, cx + 8, cy + 42, 300, 96, '#000000');
+cardEllipse_(slide, X, Y, cx, cy + 34, 300, 96, '#000000');
+cardEllipse_(slide, X, Y, cx, cy + 34, 284, 82, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx, cy + 34, 216, 58, '#FEF9C3');
+// 兩側小裝飾點（主視覺粉彩）
+cardEllipse_(slide, X, Y, cx - 190, cy - 30, 22, 22, '#000000');
+cardEllipse_(slide, X, Y, cx - 190, cy - 30, 14, 14, '#EC4899');
+cardEllipse_(slide, X, Y, cx + 190, cy - 52, 22, 22, '#000000');
+cardEllipse_(slide, X, Y, cx + 190, cy - 52, 14, 14, '#3B82F6');
+cardEllipse_(slide, X, Y, cx + 168, cy + 44, 18, 18, '#000000');
+cardEllipse_(slide, X, Y, cx + 168, cy + 44, 11, 11, '#F59E0B');
+if (kind === 'chicken') {
+// 雞腿：肉身橢圓 + 骨頭
+cardEllipse_(slide, X, Y, cx - 28, cy - 22, 168, 128, '#000000');
+cardEllipse_(slide, X, Y, cx - 28, cy - 22, 152, 112, '#F59E0B');
+cardEllipse_(slide, X, Y, cx - 58, cy - 48, 62, 40, '#FBBF24');
+cardPanel_(slide, X(cx + 38), Y(cy + 6), X(74), Y(26), X(13), '#000000');
+cardPanel_(slide, X(cx + 42), Y(cy + 10), X(66), Y(18), X(9), '#FFFFFF');
+cardEllipse_(slide, X, Y, cx + 116, cy + 8, 40, 40, '#000000');
+cardEllipse_(slide, X, Y, cx + 116, cy + 8, 30, 30, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx + 116, cy + 32, 36, 36, '#000000');
+cardEllipse_(slide, X, Y, cx + 116, cy + 32, 26, 26, '#FFFFFF');
+} else if (kind === 'egg') {
+// 荷包蛋：蛋白雲朵 + 蛋黃
+cardEllipse_(slide, X, Y, cx - 52, cy - 6, 150, 104, '#000000');
+cardEllipse_(slide, X, Y, cx + 58, cy - 20, 140, 96, '#000000');
+cardEllipse_(slide, X, Y, cx - 52, cy - 6, 134, 88, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx + 58, cy - 20, 124, 80, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx + 4, cy - 18, 86, 86, '#000000');
+cardEllipse_(slide, X, Y, cx + 4, cy - 18, 72, 72, '#F59E0B');
+cardEllipse_(slide, X, Y, cx - 14, cy - 38, 26, 20, '#FBBF24');
+} else if (kind === 'fish') {
+// 魚：魚身 + 尾 + 眼
+cardEllipse_(slide, X, Y, cx - 24, cy - 16, 216, 108, '#000000');
+cardEllipse_(slide, X, Y, cx - 24, cy - 16, 200, 92, '#38BDF8');
+cardEllipse_(slide, X, Y, cx + 96, cy - 16, 76, 96, '#000000');
+cardEllipse_(slide, X, Y, cx + 96, cy - 16, 60, 80, '#2563EB');
+cardEllipse_(slide, X, Y, cx - 92, cy - 30, 30, 30, '#000000');
+cardEllipse_(slide, X, Y, cx - 92, cy - 30, 18, 18, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx - 92, cy - 30, 9, 9, '#000000');
+cardEllipse_(slide, X, Y, cx - 18, cy - 6, 70, 44, '#BAE6FD');
+} else if (kind === 'salad' || kind === 'soup' || kind === 'noodle') {
+// 碗：碗身 + 內容物
+if (kind === 'salad') {
+cardEllipse_(slide, X, Y, cx - 70, cy - 44, 84, 62, '#000000');
+cardEllipse_(slide, X, Y, cx - 70, cy - 44, 70, 48, '#22C55E');
+cardEllipse_(slide, X, Y, cx + 6, cy - 58, 92, 66, '#000000');
+cardEllipse_(slide, X, Y, cx + 6, cy - 58, 78, 52, '#4ADE80');
+cardEllipse_(slide, X, Y, cx + 78, cy - 40, 76, 56, '#000000');
+cardEllipse_(slide, X, Y, cx + 78, cy - 40, 62, 42, '#16A34A');
+cardEllipse_(slide, X, Y, cx - 24, cy - 34, 34, 34, '#000000');
+cardEllipse_(slide, X, Y, cx - 24, cy - 34, 24, 24, '#EF4444');
+cardEllipse_(slide, X, Y, cx + 44, cy - 26, 30, 30, '#000000');
+cardEllipse_(slide, X, Y, cx + 44, cy - 26, 20, 20, '#F59E0B');
+} else {
+cardEllipse_(slide, X, Y, cx, cy - 30, 236, 64, '#000000');
+cardEllipse_(slide, X, Y, cx, cy - 30, 220, 50, kind === 'noodle' ? '#FDE68A' : '#FDBA74');
+if (kind === 'noodle') {
+cardEllipse_(slide, X, Y, cx - 56, cy - 34, 74, 30, '#F59E0B');
+cardEllipse_(slide, X, Y, cx + 40, cy - 38, 84, 32, '#FBBF24');
+cardEllipse_(slide, X, Y, cx + 72, cy - 52, 44, 44, '#000000');
+cardEllipse_(slide, X, Y, cx + 72, cy - 52, 34, 34, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx + 72, cy - 52, 18, 18, '#F59E0B');
+// 筷子
+cardPanel_(slide, X(cx + 66), Y(cy - 118), X(150), Y(13), X(6), '#000000');
+cardPanel_(slide, X(cx + 58), Y(cy - 96), X(150), Y(13), X(6), '#000000');
+} else {
+cardEllipse_(slide, X, Y, cx - 52, cy - 36, 52, 30, '#EF4444');
+cardEllipse_(slide, X, Y, cx + 36, cy - 32, 62, 32, '#22C55E');
+// 蒸氣
+cardEllipse_(slide, X, Y, cx - 44, cy - 92, 20, 44, '#E4E4E7');
+cardEllipse_(slide, X, Y, cx + 30, cy - 100, 20, 50, '#E4E4E7');
+}
+}
+cardEllipse_(slide, X, Y, cx, cy + 18, 252, 104, '#000000');
+cardEllipse_(slide, X, Y, cx, cy + 14, 236, 92, kind === 'salad' ? '#DCFCE7' : '#EFF6FF');
+} else if (kind === 'water') {
+// 一杯水：玻璃杯（黑框）+ 水面 + 吸管 + 水滴裝飾，主視覺一致
+cardPanel_(slide, X(cx + 34), Y(cy - 108), X(20), Y(96), X(10), '#000000'); // 吸管外框
+cardPanel_(slide, X(cx + 39), Y(cy - 103), X(10), Y(86), X(5), '#EC4899'); // 吸管
+cardPanel_(slide, X(cx - 78), Y(cy - 72), X(156), Y(158), X(24), '#000000'); // 杯外框
+cardPanel_(slide, X(cx - 70), Y(cy - 64), X(140), Y(142), X(18), '#EFF6FF'); // 玻璃
+cardPanel_(slide, X(cx - 70), Y(cy - 34), X(140), Y(112), X(18), '#38BDF8'); // 水
+cardEllipse_(slide, X, Y, cx, cy - 34, 140, 30, '#BAE6FD'); // 水面
+cardEllipse_(slide, X, Y, cx - 34, cy + 8, 22, 22, '#E0F2FE'); // 氣泡
+cardEllipse_(slide, X, Y, cx + 26, cy + 34, 16, 16, '#E0F2FE');
+cardEllipse_(slide, X, Y, cx + 2, cy - 2, 13, 13, '#E0F2FE');
+cardPanel_(slide, X(cx - 56), Y(cy - 52), X(16), Y(104), X(8), '#FFFFFF'); // 玻璃反光
+cardEllipse_(slide, X, Y, cx - 118, cy - 58, 34, 44, '#000000'); // 水滴裝飾
+cardEllipse_(slide, X, Y, cx - 118, cy - 58, 24, 34, '#38BDF8');
+cardEllipse_(slide, X, Y, cx + 122, cy - 24, 28, 36, '#000000');
+cardEllipse_(slide, X, Y, cx + 122, cy - 24, 19, 27, '#38BDF8');
+} else if (kind === 'weight') {
+// 體重計
+cardPanel_(slide, X(cx - 92), Y(cy - 78), X(184), Y(150), X(28), '#000000');
+cardPanel_(slide, X(cx - 84), Y(cy - 70), X(168), Y(134), X(22), '#EFF6FF');
+cardPanel_(slide, X(cx - 52), Y(cy - 52), X(104), Y(42), X(14), '#000000');
+cardPanel_(slide, X(cx - 46), Y(cy - 46), X(92), Y(30), X(10), '#FDE047');
+cardEllipse_(slide, X, Y, cx - 40, cy + 36, 44, 30, '#000000');
+cardEllipse_(slide, X, Y, cx + 40, cy + 36, 44, 30, '#000000');
+} else {
+// 熊貓臉（預設品牌插圖）
+cardEllipse_(slide, X, Y, cx - 78, cy - 62, 66, 66, '#000000');
+cardEllipse_(slide, X, Y, cx + 78, cy - 62, 66, 66, '#000000');
+cardEllipse_(slide, X, Y, cx, cy - 10, 196, 168, '#000000');
+cardEllipse_(slide, X, Y, cx, cy - 10, 180, 152, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx - 42, cy - 34, 44, 56, '#000000');
+cardEllipse_(slide, X, Y, cx + 42, cy - 34, 44, 56, '#000000');
+cardEllipse_(slide, X, Y, cx - 42, cy - 38, 16, 16, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx + 42, cy - 38, 16, 16, '#FFFFFF');
+cardEllipse_(slide, X, Y, cx, cy + 2, 26, 18, '#000000');
+cardEllipse_(slide, X, Y, cx - 74, cy + 16, 36, 24, '#FBCFE8');
+cardEllipse_(slide, X, Y, cx + 74, cy + 16, 36, 24, '#FBCFE8');
+}
+}
+
 function platformDrawCardPortrait_(slide, spec, W, H) {
 if (!(W > 0)) W = 720;
 if (!(H > 0)) H = 900;
@@ -1268,21 +1456,25 @@ subLines = Math.min(2, platformCardWrapLines_(subText, 608, subFont));
 subH = subLines * Math.round(subFont * 1.4);
 }
 var pillH = pillText ? 48 : 0;
+// 插圖填補留白：建議卡必有；稀疏卡（無進度條、列數<=2，如喝水/體重/錯誤）
+// 自動補品牌插圖，不再標題與 hero 之間大片空白（2026-12-15 截圖）。
+var illusKind = spec.illustration ||
+((sparse && !bars.length) ? platformCardIllustrationKind_((spec.title || '') + ' ' + (spec.hero || '')) : '');
+var illusH = illusKind ? (spec.illustration ? 196 : 244) : 0; // 稀疏卡插圖更大，填滿留白
 var barH = bars.length ? bars.length * (25 + 14 + 23 + 8) + (bars.length - 1) * 16 : 0;
 var footerH = footerText ? 62 : 0;
 
 // 餐點列：粉彩膠囊列，字級由大到小試到放得下（下限 20），放不下的列收成「還有 N 項」
 var top = 142;
 var bottom = 840; // 上下邊距對稱（標題帶下 20、卡底上 26），末列不貼邊
-var fixedH = heroH + (subH ? subH + 10 : 0) + (pillH ? pillH : 0) + barH + footerH;
-var blockCount = (heroH ? 1 : 0) + (pillH ? 1 : 0) + (bars.length ? 1 : 0) + (lines.length ? 1 : 0) + (footerH ? 1 : 0);
+var fixedH = illusH + heroH + (subH ? subH + 10 : 0) + (pillH ? pillH : 0) + barH + footerH;
+var blockCount = (illusH ? 1 : 0) + (heroH ? 1 : 0) + (pillH ? 1 : 0) + (bars.length ? 1 : 0) + (lines.length ? 1 : 0) + (footerH ? 1 : 0);
 var minGap = 14;
 var lineFont = spec.lineFont ? spec.lineFont + 3 : (sparse ? 30 : 26);
 if (spec.fullLines && !spec.lineFont) lineFont = 27;
 if (lines.length >= 6) lineFont = Math.min(lineFont, 25);
 var shown = [];
 var linesH = 0;
-var chipPad = 26;
 var chipGap = 12;
 function layoutLines_(f) {
 var rowH = Math.round(f * 1.44);
@@ -1290,24 +1482,37 @@ var out = [];
 var total = 0;
 for (var i = 0; i < lines.length; i++) {
 var rows = Math.min(3, platformCardWrapLines_(lines[i], 512, f)); // 以較窄寬估列數，預留高度防裁切
-var chipH = rows * rowH + chipPad;
+// 多行列上下內距隨行數增加（2026-12-15 截圖：三行評論末行貼黃框底邊被裁）。
+// Slides 文字盒有內縮、字形實際高度大於行高估算，末行下方需額外安全距；
+// 單行列維持原 13/13，今日餐列高度不變。
+var padTop = 13 + (rows - 1) * 3;
+var padBottom = 13 + (rows - 1) * 10;
+var chipH = rows * rowH + padTop + padBottom;
 var isLast = i === lines.length - 1;
 if (out.length && top + fixedH + minGap * Math.max(0, blockCount - 1) + total + chipH > bottom) {
-out.push({ text: '…還有 ' + (lines.length - i) + ' 項', rows: 1, chipH: rowH + chipPad, more: true });
-total += rowH + chipPad;
+out.push({ text: '…還有 ' + (lines.length - i) + ' 項', rows: 1, chipH: rowH + 26, padTop: 13, more: true });
+total += rowH + 26;
 return { shown: out, total: total, dropped: true };
 }
-out.push({ text: spec.fullLines ? String(lines[i]) : platformCardSentenceTruncate_(lines[i], 72), rows: rows, chipH: chipH });
+out.push({ text: spec.fullLines ? String(lines[i]) : platformCardSentenceTruncate_(lines[i], 72), rows: rows, chipH: chipH, padTop: padTop });
 total += chipH + (isLast ? 0 : chipGap);
 }
 return { shown: out, total: total, dropped: false };
 }
+var initialLineFont = lineFont;
 while (lineFont > 19) { // 字級下限 19（多列卡），監控已減列用 24
 var attempt = layoutLines_(lineFont);
 if (!attempt.dropped) break;
 lineFont -= 1;
 }
 var laid = layoutLines_(lineFont);
+if (laid.dropped && illusH) {
+// 內容優先：極長菜名/多列時取消插圖騰高度，選項不被擠掉
+fixedH -= illusH; illusH = 0; illusKind = ''; blockCount -= 1;
+lineFont = initialLineFont;
+while (lineFont > 19 && layoutLines_(lineFont).dropped) lineFont -= 1;
+laid = layoutLines_(lineFont);
+}
 shown = laid.shown;
 linesH = laid.total;
 
@@ -1316,6 +1521,10 @@ var contentH = fixedH + linesH;
 var gap = blockCount > 1 ? Math.max(minGap, Math.min(64, Math.floor((bottom - top - contentH) / (blockCount - 1)))) : minGap;
 var y = top + Math.max(0, Math.floor((bottom - top - contentH - gap * (blockCount - 1)) / 2));
 
+if (illusH) {
+cardDrawIllustration_(slide, X, Y, 360, y + illusH / 2, illusKind);
+y += illusH + gap;
+}
 if (heroH) {
 cardText_(slide, heroText, X(52), Y(y), X(616), Y(heroH), heroFont, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
 y += heroH;
@@ -1344,10 +1553,10 @@ for (var j = 0; j < shown.length; j++) {
 cardPanel_(slide, X(52), Y(y), X(616), Y(shown[j].chipH), X(20), '#000000');
 cardPanel_(slide, X(56), Y(y + 4), X(608), Y(shown[j].chipH - 8), X(16), shown[j].more ? '#F4F4F5' : chipColors[j % chipColors.length]);
 var dotColors = ['#F59E0B', '#3B82F6', '#EC4899', '#06B6D4', '#22C55E', '#EF4444', '#8B5CF6'];
-var dotCy = y + chipPad / 2 + Math.round(lineFont * 0.60); // 圓點對齊首行文字光學中心
+var dotCy = y + shown[j].padTop + Math.round(lineFont * 0.75); // 圓點對齊首行文字光學中心（含文字盒內縮）
 cardPanel_(slide, X(76), Y(dotCy - 9), X(18), Y(18), X(9), '#000000');
 cardPanel_(slide, X(79), Y(dotCy - 6), X(12), Y(12), X(6), dotColors[j % dotColors.length]);
-cardText_(slide, shown[j].text, X(106), Y(y + chipPad / 2), X(536), Y(shown[j].rows * Math.round(lineFont * 1.44)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
+cardText_(slide, shown[j].text, X(106), Y(y + shown[j].padTop), X(536), Y(shown[j].rows * Math.round(lineFont * 1.44)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
 y += shown[j].chipH + chipGap;
 }
 y += gap - chipGap;
@@ -1415,7 +1624,7 @@ cardPanel_(slide, X(386), Y(y), X(298), Y(48), X(24), '#000000');
 cardPanel_(slide, X(390), Y(y + 4), X(290), Y(40), X(20), '#FEF9C3');
 cardText_(slide, platformCardFitText_(pillText, 262 / 19), X(404), Y(y + 10), X(262), Y(32), 19, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER, PLATFORM_CARD_HEAD_FONT);
 }
-y += headH + 10;
+y += headH + 6;
 
 if (bars.length) {
 for (var i = 0; i < bars.length; i++) {
@@ -1424,9 +1633,9 @@ cardPanel_(slide, X(148), Y(y + 1), X(338), Y(26), X(13), '#000000');
 cardPanel_(slide, X(152), Y(y + 5), X(330), Y(18), X(9), '#F4F4F5');
 cardPanel_(slide, X(152), Y(y + 5), X(Math.max(20, Math.round(330 * platformCardPct_(bars[i].pct, 1)))), Y(18), X(9), bars[i].color);
 cardText_(slide, platformCardFitText_(bars[i].valueText, 186 / 21), X(494), Y(y), X(186), Y(30), 21, false, '#52525B', SlidesApp.ParagraphAlignment.END);
-y += 36;
+y += 32; // 條距收緊，騰高度給下方多行評論列（四條時省 16px）
 }
-y += 4;
+y += 2;
 }
 
 if (lines.length) {
@@ -1434,20 +1643,25 @@ var lineFont = Math.min(spec.lineFont || 21, 21);
 if (spec.fullLines) lineFont = 20;
 var shown = [];
 function layoutLand_(f) {
-var rowH = Math.round(f * 1.38);
+var rowH = Math.round(f * 1.5);
 var out = [];
 var total = 0;
 for (var i = 0; i < lines.length; i++) {
-var rows = Math.min(2, platformCardWrapLines_(lines[i], 596, f));
+// 允許三行（舊版上限 2 行，三行評論在橫式會溢出黃框）；
+// 多行列上下內距隨行數增加，末行不貼底邊（同直式修法）。
+var rows = Math.min(3, platformCardWrapLines_(lines[i], 560, f));
+var padTop = 6 + (rows - 1) * 3;
+var padBottom = 6 + (rows - 1) * 10;
 var itemH = rows * rowH;
-if (out.length && y + total + itemH + 13 > bottom) {
+var chipH = itemH + padTop + padBottom;
+if (y + total + chipH > bottom) { // 第一列也檢查：放不下先縮字級，寧可收成「還有 N 項」也不溢出框外
 if (spec.fullLines) return { shown: out, dropped: true }; // 精選優先列已排序，橫式備援不放佔位列
-if (y + total + rowH > bottom && out.length > 1) { total -= out[out.length - 1].itemH + 4; out.pop(); i--; }
-out.push({ text: '…還有 ' + (lines.length - i) + ' 項', rows: 1, itemH: rowH, more: true });
+if (y + total + rowH + 12 > bottom && out.length > 1) { total -= out[out.length - 1].chipH + 5; out.pop(); i--; }
+out.push({ text: '…還有 ' + (lines.length - i) + ' 項', rows: 1, itemH: rowH, chipH: rowH + 12, padTop: 6, more: true });
 return { shown: out, dropped: true };
 }
-out.push({ text: spec.fullLines ? String(lines[i]) : platformCardSentenceTruncate_(lines[i], 64), rows: rows, itemH: itemH });
-total += itemH + 13;
+out.push({ text: spec.fullLines ? String(lines[i]) : platformCardSentenceTruncate_(lines[i], 64), rows: rows, itemH: itemH, chipH: chipH, padTop: padTop });
+total += chipH + 5;
 }
 return { shown: out, dropped: false };
 }
@@ -1456,12 +1670,13 @@ shown = layoutLand_(lineFont).shown;
 var chipColorsL = ['#FEF9C3', '#EFF6FF', '#FFF1F2', '#ECFEFF', '#DCFCE7', '#F5F3FF'];
 var dotColorsL = ['#F59E0B', '#3B82F6', '#EC4899', '#06B6D4', '#22C55E', '#8B5CF6'];
 for (var j = 0; j < shown.length; j++) {
-var chipHL = shown[j].itemH + 8;
+var chipHL = shown[j].chipH;
 cardPanel_(slide, X(36), Y(y), X(648), Y(chipHL), X(14), '#000000');
 cardPanel_(slide, X(39), Y(y + 3), X(642), Y(chipHL - 6), X(11), shown[j].more ? '#F4F4F5' : chipColorsL[j % chipColorsL.length]);
-cardPanel_(slide, X(54), Y(y + chipHL / 2 - 7), X(14), Y(14), X(7), '#000000');
-cardPanel_(slide, X(57), Y(y + chipHL / 2 - 4), X(8), Y(8), X(4), dotColorsL[j % dotColorsL.length]);
-cardText_(slide, shown[j].text, X(82), Y(y + 4), X(580), Y(shown[j].itemH), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
+var dotCyL = y + shown[j].padTop + Math.round(lineFont * 0.72); // 圓點對齊首行，不再對齊整列中心
+cardPanel_(slide, X(54), Y(dotCyL - 7), X(14), Y(14), X(7), '#000000');
+cardPanel_(slide, X(57), Y(dotCyL - 4), X(8), Y(8), X(4), dotColorsL[j % dotColorsL.length]);
+cardText_(slide, shown[j].text, X(82), Y(y + shown[j].padTop), X(580), Y(shown[j].itemH), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
 y += chipHL + 5;
 }
 }
@@ -1805,6 +2020,7 @@ return (i + 1) + '. ' + String(opt.dish_name || '') + ' · ' +
 (Number(opt.calories) || 0) + (isEn ? ' kcal / ' : ' 大卡 / ') + (Number(opt.protein) || 0) + 'g';
 }),
 footer: '',
+illustration: platformCardIllustrationKind_(first),
 fullLines: true,
 heroFont: 34,
 heroSubFont: 20,
@@ -2058,6 +2274,8 @@ rows.slice(0, 10), props, ctx.tokens);
 res.followUpOk = !!(listRes && listRes.success);
 if (!res.followUpOk) console.warn('⚠️ [WhatsApp] 份量 list 跟隨訊息失敗，卡片已送出');
 }
+// 餐點確認（照片/文字記錄）結尾也補全新快速選單，可直接連續加水/看今日
+if (ctx.platform === 'whatsapp' && res && res.success) sendPlatformQuickMenu_(ctx, isEn, props);
 return res;
 }
 
@@ -3381,7 +3599,7 @@ const platformName = platform === 'whatsapp' ? 'WhatsApp'
   : platform === 'telegram' ? 'Telegram' : 'Messenger';
 if (isEn) {
 return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
-'Tap 功能選單 Menu for the full tappable menu.\n' +
+'Tap 功能選單 Menu for the full tappable menu. Buttons grey out after one tap on WhatsApp — every reply ends with a fresh ⚡ Quick menu, and typing 喝水 250 anytime logs water.\n' +
 '· Photo / dish name: log a meal. 補記 昨天 <dish>: backfill.\n' +
 '· 今日 Today · 管理紀錄 Manage · 最近餐點 Recent · 復原刪除 Undo\n' +
 '· 建議吃什麼 What to eat · 喝水 500 water · 體重 65 weight · 便便 poop\n' +
@@ -3394,7 +3612,7 @@ return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
 '中文說明：傳「中文」切換後再傳「說明」。';
 }
 return '🐼 Daily-Diet 熊貓教練 — 全部功能（' + platformName + '）\n' +
-'點「功能選單」看完整可點選選單。\n' +
+'點「功能選單」看完整可點選選單。WhatsApp 按鈕點過會變灰，每則回覆結尾都有全新「⚡ 快速選單」可反覆點；隨時打字「喝水 250」也能加水。\n' +
 '· 傳照片 / 食物名稱記錄；補記 昨天 雞腿便當 可補記\n' +
 '· 今日 · 管理紀錄（點一餐改份量/改營養/刪除）· 最近餐點 · 復原刪除\n' +
 '· 建議吃什麼 · 喝水 500 · 體重 65 · 便便\n' +
@@ -3712,7 +3930,17 @@ function trackSend_(res) {
 if (!res || !res.success) lastSendOk = false;
 return res;
 }
-function cmdDone_() { return lastSendOk ? 1 : -1; }
+function cmdDone_() {
+// 每則指令回覆結尾補全新快速選單（WhatsApp 按鈕點過變灰，見
+// platformQuickMenuRows_）。本身就是選單/說明/歡迎/語言切換的回覆
+// 已有選單不重複補；管理員指令不埋後台按鈕；待輸入提示
+// （改熱量蛋白質等）不補，避免點選取消待輸入狀態。
+if (lastSendOk && ctx.platform === 'whatsapp' &&
+!/^(功能選單|menu:|說明|help|歡迎|中文|english|監控|用戶清單|\/users|改熱量蛋白質|自訂倍數|改熱量\s|改蛋白質\s)/i.test(text)) {
+sendPlatformQuickMenu_(ctx, isEn, props);
+}
+return lastSendOk ? 1 : -1;
+}
 function cachedTodayLogs_(dateStr) {
 if (msgCache) {
 if (!msgCache.todayLogsByDate) msgCache.todayLogsByDate = {};
@@ -3954,8 +4182,9 @@ if (waterMatch) {
 const amount = Number(waterMatch[1]) || 500;
 const ts = Date.now();
 const meal = {
-id: ts,
+id: ts * 1000 + Math.floor(Math.random() * 1000), // 連點加水 id 不碰撞
 timestamp: ts,
+_forceNew: true, // 快速選單/指令加水每次都累加，不被 3 分鐘喝水去重合併
 date: getTodayDateString(),
 time: Utilities.formatDate(new Date(ts), 'Asia/Taipei', 'HH:mm'),
 dish_name: isEn? '💧 Drink Water ' + amount + 'ml': '💧 喝水 ' + amount + 'ml',
@@ -3964,8 +4193,8 @@ protein: 0,
 water: amount,
 comment: isEn? '💧 Fast Hydration Log': '💧 快速補水打卡'
 };
-// 先存檔再回覆：saveMealLog 以餐點 id upsert，3 分鐘內同一分鐘的喝水
-// 打卡會合併而非新增；重試不會重複記帳（見 02_Database.js saveMealLog）。
+// 先存檔再回覆。_forceNew 讓連點加水每次累加（2026-12-15 Winnie：
+// 按鈕要能反覆點、隨時加水）；平台重送同一事件由事件去重擋，不靠喝水合併。
 saveMealLog(userId, meal, userGistId, githubPat, props);
 const todayLogs = cachedTodayLogs_(getTodayDateString());
 const totWat = platformSumTotals_(todayLogs).wat;
@@ -5065,6 +5294,7 @@ isEn ? 'Hello!' : '哈囉！',
 String(finalReply).split('\n').filter(function (l) { return l.trim(); }),
 finalReply, isEn, props);
 logAfterSend_('日常對話', userText, '非食物訊息', '回傳文字：' + finalReply.slice(0, 120), chatRes);
+if (chatRes && chatRes.success) sendPlatformQuickMenu_(ctx, isEn, props);
 return !!(chatRes && chatRes.success);
 }
 
