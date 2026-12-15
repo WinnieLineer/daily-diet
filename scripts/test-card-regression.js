@@ -50,6 +50,8 @@ for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'pla
   'platformCardFitText_', 'platformCardWrapLines_', 'platformCardTargets_', 'cardRect_', 'cardPanel_', 'cardBand_',
   'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardSpec_',
+  'platformCleanBaseName_', 'platformPortionActions_', 'platformParseCalProInput_', 'platformEditCalProTemplate_',
+  'platformDeleteMealRows_',
   'adminPlatformCountsText_', 'adminMonitorLines_', 'adminMonitorCardLines_', 'adminMonitorDetailText_', 'adminMonitorCardSpec_'])
   vm.runInContext(extractFunction(fn), ctx);
 
@@ -158,6 +160,48 @@ for (const [cmd, spec] of cmdMap) {
   const ok = spec && spec.title && spec.hero && Array.isArray(spec.lines);
   console.log(ok ? `  ✅ 指令「${cmd}」回覆 payload 含圖卡規格（title/hero/lines）` : `  ❌ 指令「${cmd}」payload 缺圖卡規格`);
   ok ? passed++ : failed++;
+}
+// UX 便利性回歸（2026-12-15 Winnie：今日刪除按鈕 + 改熱量蛋白質一步完成）
+{
+  const logs3 = [
+    { id: 111, time: '09:57', dish_name: '馬修優格蘋果百香優格飲', calories: 180, protein: 6 },
+    { id: 222, time: '10:27', dish_name: '五桔國際四寶堅果', calories: 180, protein: 5 },
+    { id: 333, time: '10:28', dish_name: '自訂小點心', calories: 118, protein: 3 }];
+  const rows = ctx.platformDeleteMealRows_(logs3, false);
+  const okRows = rows.length === 3 &&
+    rows.every(r => /^刪除確認 \d+$/.test(r.id) && r.title.length <= 24 && r.description.length <= 72) &&
+    rows[0].id === '刪除確認 111' && /180 大卡/.test(rows[0].description);
+  console.log(okRows ? '  ✅ 今日刪除清單：每餐一列、id 走刪除確認、標題/說明在 WhatsApp 上限內' : '  ❌ 今日刪除清單異常 ' + JSON.stringify(rows));
+  okRows ? passed++ : failed++;
+  const many = Array.from({ length: 16 }, (_, i) => ({ id: 1000 + i, time: '08:00', dish_name: '餐點' + i, calories: 100, protein: 5 }));
+  const rowsMany = ctx.platformDeleteMealRows_(many, false);
+  const okMany = rowsMany.length === 10 && rowsMany[0].id === '刪除確認 1006' && rowsMany[9].id === '刪除確認 1015';
+  console.log(okMany ? '  ✅ 今日刪除清單 16 餐只顯示最新 10 列（WhatsApp 上限）' : '  ❌ 刪除清單列數異常');
+  okMany ? passed++ : failed++;
+  const acts = ctx.platformPortionActions_(logs3[0], false);
+  const okActs = acts.some(a => a.id === '改熱量蛋白質 馬修優格蘋果百香優格飲' && a.title.length <= 20) &&
+    !acts.some(a => /^改熱量 /.test(a.id) || /^改蛋白質 /.test(a.id));
+  console.log(okActs ? '  ✅ 餐點卡只有一個「改熱量蛋白質」合併入口（舊分開按鈕移除）' : '  ❌ 合併入口異常 ' + JSON.stringify(acts.map(a => a.id)));
+  okActs ? passed++ : failed++;
+  const parseCases = [['180 6', 180, 6], ['180,6', 180, 6], ['180大卡 6g', 180, 6],
+    ['熱量 180 蛋白質 6', 180, 6], ['熱量180 蛋白質6', 180, 6], ['500 30.5', 500, 30.5]];
+  const okParse = parseCases.every(([t, c, p]) => {
+    const r = ctx.platformParseCalProInput_(t); return r && r.cal === c && r.pro === p;
+  }) && ctx.platformParseCalProInput_('180') === null && ctx.platformParseCalProInput_('牛肉麵') === null;
+  console.log(okParse ? '  ✅ 改熱量蛋白質一步輸入：180 6 / 180,6 / 熱量180 蛋白質6 皆可解析，單數字不誤判' : '  ❌ 兩數字解析異常');
+  okParse ? passed++ : failed++;
+  const tmpl = ctx.platformEditCalProTemplate_(logs3[0], false);
+  const okTmpl = tmpl === '熱量 180 蛋白質 6' &&
+    ctx.platformParseCalProInput_(tmpl).cal === 180;
+  console.log(okTmpl ? '  ✅ 預填範本整則只有「熱量 180 蛋白質 6」，複製改數字可直接解析' : '  ❌ 範本異常 ' + tmpl);
+  okTmpl ? passed++ : failed++;
+  // 原始碼流程斷言：刪除確認→確定刪除→回更新今日卡；範本整則訊息送出
+  const okFlow = src.includes("text.match(/^刪除確認\\s+(.+)$/)") &&
+    src.includes("'🗑️ 確定刪除'") && src.includes('platformDeleteMealRows_(todayLogs, isEn)') &&
+    src.includes('sendPlatformText(ctx, peTemplate, props)') &&
+    src.includes("pending_.type === 'calpro'");
+  console.log(okFlow ? '  ✅ 流程接線：今日跟刪除清單、點選先確認、刪後回今日卡、範本整則送出' : '  ❌ 流程接線缺失');
+  okFlow ? passed++ : failed++;
 }
 console.log(`\n全卡種回歸測試：${passed} 通過，${failed} 失敗（${cases.length} 種卡 × 直/橫式 + 內容斷言）`);
 process.exit(failed ? 1 : 0);

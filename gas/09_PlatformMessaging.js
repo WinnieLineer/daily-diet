@@ -603,19 +603,52 @@ title: isEn ? '✏️ Custom x' : '✏️ 自訂倍數',
 payload: '自訂倍數 ' + baseForPayload,
 mult: null
 });
+// 熱量+蛋白質合併一個入口（2026-12-15 Winnie：分開改太不方便，
+// 一次回兩個數字就好；舊「改熱量/改蛋白質」指令仍保留相容）
 actions.push({
-id: '改熱量 ' + baseForPayload,
-title: isEn ? '✏️ Edit kcal' : '✏️ 改熱量',
-payload: '改熱量 ' + baseForPayload,
-mult: null
-});
-actions.push({
-id: '改蛋白質 ' + baseForPayload,
-title: isEn ? '✏️ Edit protein' : '✏️ 改蛋白質',
-payload: '改蛋白質 ' + baseForPayload,
+id: '改熱量蛋白質 ' + baseForPayload,
+title: isEn ? '✏️ Edit kcal+protein' : '✏️ 改熱量蛋白質',
+payload: '改熱量蛋白質 ' + baseForPayload,
 mult: null
 });
 return actions;
+}
+
+/**
+* 解析「改熱量蛋白質」的一步輸入：'180 6' / '180,6' / '180大卡 6g' /
+* '熱量 180 蛋白質 6' / '熱量180 蛋白質6' 都接受，回 {cal, pro} 或 null。
+*/
+function platformParseCalProInput_(text) {
+var t = String(text || '').trim();
+var labelled = t.match(/熱量\s*(\d+(?:\.\d+)?)[\s,，、]*蛋白質\s*(\d+(?:\.\d+)?)/);
+if (labelled) return { cal: Number(labelled[1]), pro: Number(labelled[2]) };
+var pair = t.match(/^(\d+(?:\.\d+)?)\s*(?:kcal|cal|大卡|卡)?[\s,，、]+(\d+(?:\.\d+)?)\s*(?:g|克)?$/i);
+if (pair) return { cal: Number(pair[1]), pro: Number(pair[2]) };
+return null;
+}
+
+/** 改熱量蛋白質的預填範本（目前數值）：整則訊息只有這行，長按複製貼上改數字。 */
+function platformEditCalProTemplate_(meal, isEn) {
+var cal = Math.round(Number(meal && meal.calories) || 0);
+var pro = Number(meal && meal.protein) || 0;
+return isEn ? ('kcal ' + cal + ' protein ' + pro) : ('熱量 ' + cal + ' 蛋白質 ' + pro);
+}
+
+/**
+* 今日刪除清單列（WhatsApp list 上限 10 列）：最新 10 餐，
+* id 走「刪除確認 <id>」先確認再刪，避免誤點直接刪掉。
+*/
+function platformDeleteMealRows_(todayLogs, isEn) {
+var logs = todayLogs || [];
+var start = Math.max(0, logs.length - 10);
+return logs.slice(start).map(function (l, k) {
+return {
+id: '刪除確認 ' + (l.id || l.timestamp || (start + k + 1)),
+title: ('🗑️ ' + (l.time ? l.time + ' ' : '') + String(l.dish_name || '')).slice(0, 24),
+section: isEn ? 'Delete a record' : '刪除紀錄',
+description: (Number(l.calories) || 0) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') + (Number(l.protein) || 0) + 'g'
+};
+});
 }
 
 /**
@@ -1866,7 +1899,9 @@ id: a.id,
 title: a.title,
 section: isEn ? 'Adjust portion' : '調整份量',
 description: a.mult === null
-? (isEn ? 'Tap, then type a number' : '點選後輸入數字')
+? (String(a.id).indexOf('改熱量蛋白質') === 0
+? (isEn ? 'Tap, then reply two numbers' : '點選後回兩個數字')
+: (isEn ? 'Tap, then type a number' : '點選後輸入數字'))
 : (Math.round(baseCal * a.mult) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') +
 Math.round(basePro * a.mult * 10) / 10 + 'g')
 };
@@ -2747,16 +2782,39 @@ false,
 * 傳「今日」總結：WhatsApp / Messenger 先試圖片卡片 + 按鈕，
 * Messenger 卡片失敗再試輪播卡片，最後退回純文字 + 可點按主選單。
 */
-function sendPlatformDailySummary_(ctx, todayLogs, goals, isEn, props) {
+function sendPlatformDailySummary_(ctx, todayLogs, goals, isEn, props, opts) {
+opts = opts || {};
 if (ctx.platform === 'whatsapp' || ctx.platform === 'messenger') {
 const cardRes = sendPlatformCardReply_(
 ctx,
 platformDailyCardSpec_(todayLogs, goals, isEn),
 platformFormatDailySummary_(ctx.userId, todayLogs, goals, isEn),
 props,
-{ noTextFallback: true }
+{ noTextFallback: true, bodyText: opts.bodyText,
+actions: opts.actions || (ctx.platform === 'messenger' && todayLogs && todayLogs.length > 0
+? platformMainActions_().concat([{ id: '刪除餐點清單', title: isEn ? '🗑️ Delete record' : '🗑️ 刪除紀錄', payload: '刪除餐點清單' }])
+: undefined) }
 );
-if (cardRes && cardRes.success) return cardRes;
+if (cardRes && cardRes.success) {
+// 今日卡後跟刪除清單（2026-12-15 Winnie：今日要能直接刪紀錄，
+// 不用再傳「管理」繞一圈）。WhatsApp list 每餐一列、點選先確認；
+ // Messenger 按鈕上限不足以逐餐，改掛「刪除餐點清單」快速回覆入口。
+if (ctx.platform === 'whatsapp' && todayLogs && todayLogs.length > 0) {
+var delRows = platformDeleteMealRows_(todayLogs, isEn);
+var listRes = sendWhatsAppList_(
+ctx.userId.replace(/^WA:/, ''),
+(isEn ? '🗑️ Wrong record? Tap a meal below to delete it (you will confirm first).'
+: '🗑️ 記錯了嗎？點下面那一餐就能刪除（會先跟你確認，不會直接刪掉）。') +
+(todayLogs.length > 10
+? (isEn ? '\nShowing latest 10; send 刪除 <name> for earlier meals.' : '\n顯示最新 10 餐；更早的傳「刪除 餐名」。')
+: ''),
+isEn ? '🗑️ Delete record' : '🗑️ 刪除紀錄',
+delRows, props, ctx.tokens);
+cardRes.followUpOk = !!(listRes && listRes.success);
+if (!cardRes.followUpOk) console.warn('⚠️ [WhatsApp] 今日刪除清單跟隨訊息失敗，卡片已送出');
+}
+return cardRes;
+}
 }
 if (ctx.platform === 'messenger' && todayLogs && todayLogs.length > 0) {
 const res = sendMessengerGenericTemplate_(
@@ -3464,12 +3522,23 @@ var pendingRaw_ = CacheService.getScriptCache().get(pendingKey_);
 if (pendingRaw_) {
 var pending_ = JSON.parse(pendingRaw_);
 var numOnly_ = text.match(/^(\d+(?:\.\d+)?)\s*(?:倍|x|kcal|大卡|卡|g|克)?$/i);
-if (numOnly_) {
+var calPro_ = pending_.type === 'calpro' ? platformParseCalProInput_(text) : null;
+if (calPro_) {
+// 改熱量蛋白質一步完成：'180 6' 或複製範本改數字都走這裡
+CacheService.getScriptCache().remove(pendingKey_);
+text = '改 ' + pending_.dish + ' 熱量 ' + calPro_.cal + ' 蛋白質 ' + calPro_.pro;
+} else if (numOnly_ && pending_.type !== 'calpro') {
 CacheService.getScriptCache().remove(pendingKey_);
 var pendingNum_ = numOnly_[1];
 if (pending_.type === 'mult') text = '改 ' + pending_.dish + ' ' + pendingNum_ + '倍';
 else if (pending_.type === 'cal') text = '改 ' + pending_.dish + ' 熱量 ' + pendingNum_;
 else if (pending_.type === 'pro') text = '改 ' + pending_.dish + ' 蛋白質 ' + pendingNum_;
+} else if (pending_.type === 'calpro' && numOnly_) {
+// 只回一個數字：不取消待輸入，提醒要兩個數字（熱量 蛋白質）
+sendPlatformTextWithActions(ctx, isEn
+? '✏️ Please reply with two numbers: kcal then protein, e.g. "180 6" 🐼'
+: '✏️ 要回兩個數字喔：熱量 蛋白質，例如「180 6」🐼', props);
+return 1;
 } else {
 CacheService.getScriptCache().remove(pendingKey_);
 }
@@ -4003,6 +4072,28 @@ return notice_(isEn ? '🔍 Meal detail' : '🔍 餐點詳細', target.dish_name
 (target.time || '') + ' · ' + (Number(target.calories) || 0) + ' kcal', dLines,
 '🔍 ' + (target.dish_name || '') + '\n' + dLines.join('\n'));
 }
+// 刪除確認（今日刪除清單點選後先確認，防誤點；確認鈕 id 走既有「刪除指定 <id>」）
+var delConfirmMatch_ = text.match(/^刪除確認\s+(.+)$/);
+if (delConfirmMatch_) {
+var dcId = delConfirmMatch_[1].trim();
+var dcLogs = cachedTodayLogs_(todayStr_);
+var dcTarget = dcLogs.filter(function (l) { return String(l.id || l.timestamp || '') === dcId; })[0] ||
+dcLogs[Number(dcId) - 1];
+if (!dcTarget) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
+isEn ? '🗑️ That meal was not found (maybe already deleted). Send 今日 to check.' : '🗑️ 找不到這筆（可能已刪除），傳「今日」確認。');
+var dcName = String(dcTarget.dish_name || '');
+var dcActions = [
+{ id: '刪除指定 ' + (dcTarget.id || dcTarget.timestamp || dcId), title: isEn ? '🗑️ Yes, delete' : '🗑️ 確定刪除', payload: '刪除指定 ' + (dcTarget.id || dcTarget.timestamp || dcId) },
+{ id: '今日', title: isEn ? '↩️ Cancel' : '↩️ 取消', payload: '今日' }
+];
+trackSend_(sendPlatformTextWithActions(ctx,
+(isEn ? '🗑️ Delete this record?\n' : '🗑️ 確定要刪除這筆嗎？\n') +
+(dcTarget.time ? dcTarget.time + ' ' : '') + dcName + ' · ' +
+(Number(dcTarget.calories) || 0) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') +
+(Number(dcTarget.protein) || 0) + 'g',
+props, dcActions));
+return cmdDone_();
+}
 // 刪除指定餐點清單（WhatsApp list 點選，刪哪筆由 id 精確指定）
 if (text === '刪除餐點清單' || text === '刪除指定餐點') {
 var delLogs = cachedTodayLogs_(todayStr_);
@@ -4011,7 +4102,7 @@ isEn ? '🗑️ No meal today to delete.' : '🗑️ 今天還沒有餐點可刪
 if (ctx.platform === 'whatsapp') {
 var delStart = Math.max(0, delLogs.length - 10);
 var delRows = delLogs.slice(delStart).map(function (l, k) {
-return { id: '刪除指定 ' + (l.id || l.timestamp || (delStart + k + 1)),
+return { id: '刪除確認 ' + (l.id || l.timestamp || (delStart + k + 1)),
 title: ('🗑️ ' + (delStart + k + 1) + '. ' + String(l.dish_name || '')).slice(0, 24),
 description: (l.time || '') + ' · ' + (Number(l.calories) || 0) + ' kcal · ' + (Number(l.protein) || 0) + 'g' };
 });
@@ -4039,9 +4130,11 @@ if (!delDone) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐�
 isEn ? '🗑️ That meal was not found (maybe already deleted). Send 管理 to see the list.' : '🗑️ 找不到這筆（可能已刪除），傳「管理」看最新清單。');
 var delName = (delDone && delDone.dish_name) || (delTarget && delTarget.dish_name) || '';
 var delTime = (delDone && delDone.time) || (delTarget && delTarget.time) || '';
-return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', delName, delTime, [],
-(isEn ? '🗑️ Deleted: ' : '🗑️ 已刪除：') + (delTime ? delTime + ' ' : '') + delName + ' 🐼\n' +
-(isEn ? 'Send 今日 to check the new total.' : '傳「今日」可確認新總計。'));
+// 刪完直接回更新後的今日卡（含新的刪除清單），不用再傳「今日」
+trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
+bodyText: (isEn ? '*🗑️ Deleted: ' : '*🗑️ 已刪除：') + (delTime ? delTime + ' ' : '') + delName + '*\n\n👇 點按鈕繼續'
+}));
+return cmdDone_();
 }
 // 管理紀錄（清單點選看詳細）
 if (text === '管理' || text === '管理紀錄' || text === '清單' || text === '紀錄' || lower === 'manage') {
@@ -4191,8 +4284,11 @@ var lastMeal = uLogs[uLogs.length - 1];
 if (!lastMeal) return notice_(isEn ? '🗑️ Delete last' : '🗑️ 刪除最後一筆', isEn ? 'Nothing to delete' : '沒有可刪的', '', [],
 isEn ? '🗑️ No meal today to delete.' : '🗑️ 今天還沒有餐點可刪除。');
 if (typeof deleteMealLog === 'function') deleteMealLog(userId, lastMeal.id || lastMeal.dish_name, userGistId, githubPat, props, todayStr_);
-return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', lastMeal.dish_name || '', '', [],
-(isEn ? '🗑️ Deleted last record: ' : '🗑️ 已刪除最後一筆：') + (lastMeal.dish_name || '') + ' 🐼');
+if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
+trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
+bodyText: (isEn ? '*🗑️ Deleted last record: ' : '*🗑️ 已刪除最後一筆：') + (lastMeal.dish_name || '') + '*\n\n👇 點按鈕繼續'
+}));
+return cmdDone_();
 }
 var delMealMatch_ = text.match(/^(?:刪除|移除)\s+(.+)$/);
 if (delMealMatch_ && text.indexOf('刪除所有') !== 0 && text.indexOf('刪除常用') !== 0 && text.indexOf('刪除指定') !== 0) {
@@ -4214,17 +4310,23 @@ var delDish = delResult.dish_name || delQuery;
 var delRemainSame = cachedTodayLogs_(todayStr_).filter(function (l) {
 return String(l.dish_name || '').indexOf(delQuery) >= 0 || String(l.dish_name || '') === String(delDish);
 }).length;
-return notice_(isEn ? '🗑️ Deleted' : '🗑️ 已刪除', delDish, delResult.time || '', [],
-(isEn ? '🗑️ Deleted: ' : '🗑️ 已刪除：') + (delResult.time ? delResult.time + ' ' : '') + delDish + ' 🐼' +
-(delRemainSame > 0 ? (isEn ? '\n' + delRemainSame + ' more with the same name remain — send 刪除 ' + delQuery + ' again to remove another.' : '\n還有 ' + delRemainSame + ' 筆同名紀錄，再傳一次「刪除 ' + delQuery + '」可再刪一筆。') : '\n傳「今日」可確認新總計。'));
+trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
+bodyText: (isEn ? '*🗑️ Deleted: ' : '*🗑️ 已刪除：') + (delResult.time ? delResult.time + ' ' : '') + delDish + '*' +
+(delRemainSame > 0 ? (isEn ? '\n' + delRemainSame + ' more with the same name remain — send 刪除 ' + delQuery + ' again to remove another.' : '\n還有 ' + delRemainSame + ' 筆同名紀錄，再傳一次「刪除 ' + delQuery + '」可再刪一筆。') : '') +
+'\n\n👇 點按鈕繼續'
+}));
+return cmdDone_();
 }
 // 份量選單 / 自訂倍數（meal 卡倍數選項的入口）
 var portionMenuMatch_ = text.match(/^(?:份量選單|調整份量)\s*(.*)$/);
 var customMultMatch_ = text.match(/^自訂倍數\s*(.*)$/);
-var editFieldMatch_ = text.match(/^改(熱量|蛋白質)\s*(.*)$/);
+var editFieldMatch_ = text.match(/^改(熱量蛋白質|熱量|蛋白質)\s*(.*)$/);
 var pendingEdit_ = null;
 if (customMultMatch_) pendingEdit_ = { type: 'mult', dish: customMultMatch_[1].trim() };
-else if (editFieldMatch_ && editFieldMatch_[2].trim() && !/^\d/.test(editFieldMatch_[2].trim())) {
+else if (editFieldMatch_ && editFieldMatch_[1] === '熱量蛋白質') {
+// 合併入口：可帶餐名（按鈕）或不帶（改上一餐）
+pendingEdit_ = { type: 'calpro', dish: editFieldMatch_[2].trim() };
+} else if (editFieldMatch_ && editFieldMatch_[2].trim() && !/^\d/.test(editFieldMatch_[2].trim())) {
 pendingEdit_ = { type: editFieldMatch_[1] === '熱量' ? 'cal' : 'pro', dish: editFieldMatch_[2].trim() };
 }
 if (pendingEdit_) {
@@ -4233,16 +4335,21 @@ CacheService.getScriptCache().put(pendingKey_, JSON.stringify(pendingEdit_), 600
 } catch (peErr) { console.warn('⚠️ [平台] 待輸入狀態寫入失敗:', peErr); }
 var peLabel = pendingEdit_.type === 'mult'
 ? (isEn ? '✏️ Custom portion' : '✏️ 自訂倍數')
+: pendingEdit_.type === 'calpro'
+? (isEn ? '✏️ Edit kcal+protein' : '✏️ 改熱量蛋白質')
 : pendingEdit_.type === 'cal'
 ? (isEn ? '✏️ Edit kcal' : '✏️ 改熱量')
 : (isEn ? '✏️ Edit protein' : '✏️ 改蛋白質');
-var peExample = pendingEdit_.type === 'mult' ? '1.2' : pendingEdit_.type === 'cal' ? '500' : '30';
+var peExample = pendingEdit_.type === 'mult' ? '1.2'
+: pendingEdit_.type === 'calpro' ? '180 6'
+: pendingEdit_.type === 'cal' ? '500' : '30';
 // 卡片內容：目前數值 + 輸入提示（舊版 sub/lines 皆空，卡面大片空白，
 // 用戶看不到目前熱量也不知道要輸入什麼，2026-12-14 Winnie 實測）
 var peSub = '';
+var peTarget = null;
 try {
 var peLogs = cachedTodayLogs_(todayStr_);
-var peTarget = pendingEdit_.dish
+peTarget = pendingEdit_.dish
 ? peLogs.filter(function (l) { return String(l.baseDishName || l.dish_name || '').indexOf(pendingEdit_.dish) >= 0; }).pop()
 : peLogs[peLogs.length - 1];
 if (peTarget) {
@@ -4251,6 +4358,30 @@ peSub = isEn
 : ('目前 ' + (Number(peTarget.calories) || 0) + ' 大卡 · 蛋白質 ' + (Number(peTarget.protein) || 0) + 'g');
 }
 } catch (peLogErr) { console.warn('⚠️ [平台] 待輸入卡目前數值查詢失敗:', peLogErr); }
+if (pendingEdit_.type === 'calpro') {
+if (!peTarget) return notice_(peLabel, isEn ? 'No meal found' : '找不到餐點', '', [],
+isEn ? '✏️ No meal to edit today.' : '✏️ 今天沒有可修改的餐點。');
+// WhatsApp 無法預填輸入框（只有 wa.me 連結能），最接近的做法：
+// 下一則訊息整則只有預填範本「熱量 180 蛋白質 6」，長按複製、
+// 貼上只改數字；或直接回兩個數字「180 6」一步完成。
+var peTemplate = platformEditCalProTemplate_(peTarget, isEn);
+var peDishName = pendingEdit_.dish || String(peTarget.dish_name || '');
+notice_(peLabel, peDishName, peSub,
+[isEn ? '✏️ Reply two numbers: kcal protein' : '✏️ 回兩個數字：熱量 蛋白質',
+isEn ? ('e.g. "' + peExample + '" — or copy the next message and edit the numbers')
+: ('例如「' + peExample + '」，或複製下一則範本只改數字')],
+isEn
+? '✏️ Reply with two numbers (kcal protein), e.g. "' + peExample + '", or long-press copy the next message, paste and edit the numbers 🐼'
+: '✏️ 回兩個數字（熱量 蛋白質）即可，例如「' + peExample + '」；或長按複製下一則範本，貼上只改數字 🐼');
+if (ctx.platform === 'telegram' && typeof sendTelegramCopyText_ === 'function') {
+var peCopyRes = sendTelegramCopyText_(ctx.userId.replace(/^TG:/, ''), peTemplate,
+isEn ? '📋 Copy template' : '📋 一鍵複製範本', props);
+if (!peCopyRes || !peCopyRes.success) sendPlatformText(ctx, peTemplate, props);
+} else {
+sendPlatformText(ctx, peTemplate, props);
+}
+return cmdDone_();
+}
 var peLines = [isEn
 ? ('✏️ Reply with a number, e.g. "' + peExample + '"')
 : ('✏️ 直接回覆數字即可，例如「' + peExample + '」')];
@@ -4274,7 +4405,10 @@ trackSend_(sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
 isEn ? '🔢 Portion' : '🔢 調整份量',
 pmActions.map(function (a) {
 return { id: a.id, title: a.title, section: isEn ? 'Adjust portion' : '調整份量',
-description: a.mult === null ? (isEn ? 'Tap, then type a number' : '點選後輸入數字')
+description: a.mult === null
+? (String(a.id).indexOf('改熱量蛋白質') === 0
+? (isEn ? 'Tap, then reply two numbers' : '點選後回兩個數字')
+: (isEn ? 'Tap, then type a number' : '點選後輸入數字'))
 : (Math.round(pmBaseCal * a.mult) + (isEn ? ' kcal' : ' 大卡')) };
 }), props, ctx.tokens));
 return cmdDone_();
@@ -4349,6 +4483,10 @@ trackSend_(sendPlatformMealConfirm_(ctx, mmMeal, mmTodayLogs, cachedGoals_(), is
 return cmdDone_();
 }
 // 改餐點數值（改 熱量 500 / 改 蛋白質 30 / 改 橘子 熱量 500；meal 卡改熱量/改蛋白質待輸入也走這裡）
+// 範本整則貼回但待輸入已過期時，仍視為改上一餐，不落入食物辨識誤記一餐
+if (/^熱量\s*\d+(?:\.\d+)?[\s,，、]*蛋白質\s*\d+(?:\.\d+)?$/.test(text)) {
+text = '改 ' + text;
+}
 var editMatch_ = text.match(/^(?:改|修改)\s+(.+)$/);
 if (editMatch_ && /(熱量|蛋白質|碳水|脂肪|kcal|卡)/i.test(editMatch_[1])) {
 var er = editMatch_[1];
