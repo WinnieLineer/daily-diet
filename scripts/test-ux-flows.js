@@ -123,9 +123,10 @@ const hasQuickMenu = s => s.some(m => m.kind === 'wa-list' && m.btn === '⚡ 快
 // ---------- 1. 每個指令都有回覆 + 結尾快速選單 ----------
 resetMeals();
 const cmdCases = [
-  ['今日', true], ['管理紀錄', true], ['喝水 250', true], ['喝水', true],
-  ['體重 65', true], ['最近餐點', true], ['再記上一餐', true],
-  ['功能選單', false], ['說明', false], // 本身即選單/說明，不重複補
+  ['喝水 250', true], ['喝水', true], ['體重 65', true], ['再記上一餐', true],
+  // 回覆本身已是清單/選單，不疊快速選單（選餐後直接是該餐動作選單）
+  ['今日', false], ['管理紀錄', false], ['最近餐點', false],
+  ['功能選單', false], ['說明', false],
 ];
 for (const [cmd, wantQuick] of cmdCases) {
   const r = runCmd(cmd);
@@ -151,6 +152,9 @@ assert('每次喝水回覆都重發全新快速選單（可再點）',
 resetMeals();
 const hub = runCmd('管理餐點 111');
 const hubList = hub.sent.find(m => m.kind === 'wa-list' && m.rows.some(r => r.id === '刪除指定 111'));
+assert('選餐後下一則就是該餐動作選單（最後一則、不疊選餐清單/快速選單）',
+  hub.sent[hub.sent.length - 1].rows && hub.sent[hub.sent.length - 1].rows.some(r => r.id === '刪除指定 111') &&
+  !hasQuickMenu(hub.sent));
 assert('管理中心列出改份量/改營養/再記/加常用/詳細/刪除/返回',
   !!hubList && ['份量選單 馬修優格蘋果百香優格飲', '改熱量蛋白質 馬修優格蘋果百香優格飲',
     '再記一次 111', '加常用此餐 111', '管理紀錄', '今日'].every(id => hubList.rows.some(r => r.id === id)) &&

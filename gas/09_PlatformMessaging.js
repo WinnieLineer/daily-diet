@@ -644,9 +644,7 @@ description: isEn ? 'All features' : '全部功能' }
 function sendPlatformQuickMenu_(ctx, isEn, props) {
 if (!ctx || ctx.platform !== 'whatsapp' || ctx._quickMenuSent) return null;
 ctx._quickMenuSent = true;
-var body = isEn
-? '⚡ Quick menu (fresh buttons every reply — WhatsApp greys out tapped buttons, so use this newest set; typing 喝水 250 anytime also works)'
-: '⚡ 快速選單（每則回覆都附全新按鈕：WhatsApp 點過的按鈕會變灰，用最新這組就好；隨時打字「喝水 250」也可以）';
+var body = isEn ? '⚡ Quick menu' : '⚡ 快速選單';
 var res = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), body,
 isEn ? '⚡ Quick menu' : '⚡ 快速選單', platformQuickMenuRows_(isEn), props, ctx.tokens);
 if (!res || !res.success) console.warn('⚠️ [WhatsApp] 快速選單補發失敗，主回覆已送出');
@@ -927,7 +925,7 @@ return groups;
 */
 function sendWhatsAppButtonsFollowUp_(phone, props, buttons, tokens) {
 const list = (buttons && buttons.length > 0 ? buttons : platformWhatsAppActions_()).slice(0, 3);
-return sendWhatsAppText(phone, '👇 點按鈕繼續：', props, list, tokens);
+return sendWhatsAppText(phone, '👇', props, list, tokens);
 }
 
 /**
@@ -1854,7 +1852,7 @@ if (/https?:\/\//.test(full)) return full;
 if (spec && /^[A-Za-z0-9]{8}$/.test(String(spec.hero || ''))) return full;
 if (spec && /我的 ID|My ID/.test(String(spec.title || ''))) return full;
 // footer 已畫在卡片內，body 不再重複（Winnie：圖文不重複）
-return '👇 點按鈕繼續';
+return '👇';
 }
 
 /**
@@ -1995,7 +1993,7 @@ bars: [],
 lines: (lines || []).map(function (l) {
 return opts.fullLines ? String(l) : platformCardSentenceTruncate_(l, 56);
 }).slice(0, opts.maxLines || 7),
-footer: footer === undefined ? (isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續') : footer,
+footer: footer === undefined ? '' : footer,
 fullLines: !!opts.fullLines,
 lineFont: opts.lineFont || undefined
 };
@@ -2238,7 +2236,7 @@ var cardActions = ctx.platform === 'whatsapp'
 var res = sendPlatformCardReply_(
 ctx, spec,
 platformFormatMealConfirm_(meal, todayLogs, goals, isEn),
-props, { bodyText: '*' + body + '*\n\n👇 點按鈕繼續', actions: cardActions }
+props, { bodyText: '*' + body + '*', actions: cardActions }
 );
 // WhatsApp 按鈕上限 3 個，倍數選項改用 list 下拉跟在卡片後（點選直接更新該餐）
 if (ctx.platform === 'whatsapp' && res && res.success) {
@@ -2267,15 +2265,14 @@ rows.push({ id: '管理紀錄', title: isEn ? '📋 Manage records' : '📋 管�
 section: isEn ? 'More' : '更多', description: isEn ? 'Edit or delete any meal today' : '改或刪今日任一餐' });
 var listRes = sendWhatsAppList_(
 ctx.userId.replace(/^WA:/, ''),
-(isEn ? '🍽️ Wrong portion for ' : '🍽️ ') + (meal.dish_name || '') +
-(isEn ? '? Pick a multiplier and the record updates right away.' : ' 份量不對嗎？點下面選倍數，記錄會直接更新。'),
+(isEn ? '🔢 Portion · ' : '🔢 調整份量 · ') + (meal.dish_name || ''),
 isEn ? '🔢 Portion' : '🔢 調整份量',
 rows.slice(0, 10), props, ctx.tokens);
 res.followUpOk = !!(listRes && listRes.success);
 if (!res.followUpOk) console.warn('⚠️ [WhatsApp] 份量 list 跟隨訊息失敗，卡片已送出');
 }
 // 餐點確認（照片/文字記錄）結尾也補全新快速選單，可直接連續加水/看今日
-if (ctx.platform === 'whatsapp' && res && res.success) sendPlatformQuickMenu_(ctx, isEn, props);
+// 份量清單本身就是選單，不疊快速選單（選完份量後下一則回覆會附）
 return res;
 }
 
@@ -2956,7 +2953,7 @@ return lines.slice(0, 7);
 function adminMonitorDetailText_(stats) {
 var all = adminMonitorLines_(stats);
 var detail = all.filter(function (l) { return /近7天平台/.test(l) || /^🕐/.test(l); });
-return detail.length ? detail.join('\n') + '\n👇 點按鈕繼續' : '👇 點按鈕繼續';
+return detail.length ? detail.join('\n') : '👇';
 }
 
 function adminMonitorText_(stats) {
@@ -3176,13 +3173,9 @@ description: isEn ? 'All features' : '全部功能' }];
 var listRes = sendWhatsAppList_(
 ctx.userId.replace(/^WA:/, ''),
 hasMeals
-? ((isEn ? '📋 Manage records\nTap a meal to change portion, edit nutrition, log again, or delete.'
-: '📋 管理紀錄\n點一餐，改份量、改營養、再記一次或刪除。') +
-(todayLogs.length > 9
-? (isEn ? '\nShowing latest 9; send 管理 for all.' : '\n顯示最新 9 餐；全部傳「管理」。')
-: ''))
-: (isEn ? '🍽️ Nothing logged yet today. Quick-add below, or send a photo / type a meal.'
-: '🍽️ 今天還沒記錄。下面一鍵快速記錄，或直接傳照片 / 打餐名。'),
+? ((isEn ? '📋 Manage records' : '📋 管理紀錄') +
+(todayLogs.length > 9 ? (isEn ? ' (latest 9)' : '（最新 9 餐）') : ''))
+: (isEn ? '🍽️ Nothing logged yet today' : '🍽️ 今天還沒記錄'),
 hasMeals ? (isEn ? '📋 Manage' : '📋 管理紀錄') : (isEn ? '⚡ Quick add' : '⚡ 快速記錄'),
 rows, props, ctx.tokens);
 cardRes.followUpOk = !!(listRes && listRes.success);
@@ -3577,7 +3570,7 @@ return title + '\n' + lines.join('\n');
 */
 function platformRecommendationCardBody_(rec, isEn) {
 if (!rec || !Array.isArray(rec.options) || rec.options.length === 0) {
-return isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續';
+return '👇';
 }
 var marks = ['①', '②', '③', '④', '⑤'];
 var parts = [];
@@ -3587,7 +3580,7 @@ rec.options.forEach(function (opt, i) {
 if (opt && opt.reason) reasons.push((marks[i] || (i + 1) + '.') + ' ' + platformCardSentenceTruncate_(opt.reason, 55));
 });
 if (reasons.length) parts.push(reasons.join('\n'));
-parts.push(isEn ? '👇 Tap below to continue' : '👇 點下面按鈕繼續');
+
 return parts.join('\n\n').slice(0, 340);
 }
 /**
@@ -3599,7 +3592,7 @@ const platformName = platform === 'whatsapp' ? 'WhatsApp'
   : platform === 'telegram' ? 'Telegram' : 'Messenger';
 if (isEn) {
 return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
-'Tap 功能選單 Menu for the full tappable menu. Buttons grey out after one tap on WhatsApp — every reply ends with a fresh ⚡ Quick menu, and typing 喝水 250 anytime logs water.\n' +
+'Tap 功能選單 Menu for all features.\n' +
 '· Photo / dish name: log a meal. 補記 昨天 <dish>: backfill.\n' +
 '· 今日 Today · 管理紀錄 Manage · 最近餐點 Recent · 復原刪除 Undo\n' +
 '· 建議吃什麼 What to eat · 喝水 500 water · 體重 65 weight · 便便 poop\n' +
@@ -3612,7 +3605,7 @@ return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
 '中文說明：傳「中文」切換後再傳「說明」。';
 }
 return '🐼 Daily-Diet 熊貓教練 — 全部功能（' + platformName + '）\n' +
-'點「功能選單」看完整可點選選單。WhatsApp 按鈕點過會變灰，每則回覆結尾都有全新「⚡ 快速選單」可反覆點；隨時打字「喝水 250」也能加水。\n' +
+'點「功能選單」看全部功能。\n' +
 '· 傳照片 / 食物名稱記錄；補記 昨天 雞腿便當 可補記\n' +
 '· 今日 · 管理紀錄（點一餐改份量/改營養/刪除）· 最近餐點 · 復原刪除\n' +
 '· 建議吃什麼 · 喝水 500 · 體重 65 · 便便\n' +
@@ -3822,11 +3815,7 @@ var rows = cat ? cat.rows.concat([{ id: '功能選單', title: isEn ? '↩️ Ba
 description: isEn ? 'All categories' : '全部功能分類' }]) : cats.map(function (c) {
 return { id: c.id, title: c.title, description: c.description };
 });
-var body = cat
-? (isEn ? cat.title + '\nTap an item:' : cat.title + '\n點選功能：')
-: (isEn
-? '🐼 Daily Diet menu — tap a category. You can also send a meal photo or type a food name anytime!'
-: '🐼 Daily Diet 功能選單 — 點選分類。也可以隨時傳餐點照片或輸入食物名稱記錄！');
+var body = cat ? cat.title : (isEn ? '🐼 Menu' : '🐼 功能選單');
 if (ctx.platform === 'whatsapp') {
 var res = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), body,
 isEn ? 'Menu' : '功能選單', rows, props, ctx.tokens);
@@ -3874,9 +3863,9 @@ return sendPlatformTextWithActions(ctx, text, props);
 /** 語言切換雙語確認（切換後語言為主，另一語言附一句）。 */
 function platformBilingualLangReply_(lang) {
 if (lang === 'en') {
-return '🌐 Language switched to English! 🐼✨\nPanda Coach will now analyze meals and reply in English. Tap "Menu" for all features.\n（隨時點「中文」可切回繁體中文）';
+return '🌐 English 🐼✨（點「中文」切回繁體中文）';
 }
-return '🌐 語言已切換為繁體中文！🐼✨\n熊貓教練會用繁體中文分析飲食與回覆。點「功能選單」看全部功能。\n(Tap "English" anytime to switch back)';
+return '🌐 繁體中文 🐼✨ (Tap "English" to switch)';
 }
 
 /**
@@ -3936,7 +3925,7 @@ function cmdDone_() {
 // 已有選單不重複補；管理員指令不埋後台按鈕；待輸入提示
 // （改熱量蛋白質等）不補，避免點選取消待輸入狀態。
 if (lastSendOk && ctx.platform === 'whatsapp' &&
-!/^(功能選單|menu:|說明|help|歡迎|中文|english|監控|用戶清單|\/users|改熱量蛋白質|自訂倍數|改熱量\s|改蛋白質\s)/i.test(text)) {
+!/^(功能選單|menu:|說明|help|歡迎|中文|english|監控|用戶清單|\/users|改熱量蛋白質|自訂倍數|改熱量\s|改蛋白質\s|管理餐點|管理紀錄|管理$|最近餐點|常用|刪除常用|調整份量|今日$|today$)/i.test(text)) {
 sendPlatformQuickMenu_(ctx, isEn, props);
 }
 return lastSendOk ? 1 : -1;
@@ -4202,8 +4191,7 @@ const res = trackSend_(sendPlatformNoticeCard_(ctx,
 isEn ? '💧 Water logged' : '💧 已記錄補水',
 '+' + amount + 'ml',
 (isEn ? "Today's total: " : '今日累計喝水 ') + totWat + 'ml',
-[isEn ? '💧 Sip often through the day 🐼' : '💧 少量多次喝，熊貓陪你達標 🐼',
-isEn ? '📊 Tap "Today" for the full summary' : '📊 點「今日」看完整總結'], 
+[isEn ? '💧 Sip often through the day 🐼' : '💧 少量多次喝，熊貓陪你達標 🐼'], 
 isEn
 ? '💧 Logged +' + amount + 'ml of water! Today\'s total: ' + totWat + 'ml. Keep going! 🐼'
 : '💧 已記錄補水 +' + amount + 'ml！今日累計喝水 ' + totWat + 'ml，繼續加油！🐼',
@@ -4293,8 +4281,7 @@ var time = (snap && snap.time) || '';
 trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
 bodyText: (isEn ? '*🗑️ Deleted: ' : '*🗑️ 已刪除：') + (time ? time + ' ' : '') + name + '*' +
 (extraNote ? '\n' + extraNote : '') +
-(isEn ? '\n↩️ Deleted by mistake? Tap Undo below (within 10 min).' : '\n↩️ 刪錯了？點下方「復原刪除」（10 分鐘內有效）。') +
-'\n\n👇 點按鈕繼續',
+(isEn ? '\n↩️ Undo within 10 min' : '\n↩️ 10 分鐘內可復原'),
 actions: platformContextActions_('undo', isEn)
 }));
 return deleted;
@@ -4587,12 +4574,12 @@ recentRows.push({ id: '常用', title: isEn ? '⭐ Favorites' : '⭐ 常用餐�
 description: isEn ? 'Your saved favorites' : '你存的常用餐點' });
 if (ctx.platform === 'whatsapp') {
 var recentRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
-isEn ? '🕘 Recent meals — tap to log again with the same portion:' : '🕘 最近餐點 — 點選以原份量再記一次：',
+isEn ? '🕘 Recent meals' : '🕘 最近餐點',
 isEn ? '🕘 Recent' : '🕘 最近餐點', recentRows.slice(0, 10), props, ctx.tokens);
 if (recentRes && recentRes.success) { trackSend_(recentRes); return cmdDone_(); }
 }
 trackSend_(sendPlatformTextWithActions(ctx,
-(isEn ? '🕘 Recent meals — tap to log again:\n' : '🕘 最近餐點 — 點選再記一次：\n') +
+(isEn ? '🕘 Recent meals\n' : '🕘 最近餐點\n') +
 recentMeals.map(function (m, i) { return (i + 1) + '. ' + m.dish_name + ' ' + (Number(m.calories) || 0) + ' kcal'; }).join('\n'),
 props, recentRows.map(function (r) { return { id: r.id, title: r.title, payload: r.id }; })));
 return cmdDone_();
@@ -4637,7 +4624,7 @@ var restored = Object.assign({}, snap.meal, { date: snap.date || todayStr_ });
 saveMealLog(userId, restored, userGistId, githubPat, props);
 if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
 trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
-bodyText: (isEn ? '*↩️ Restored: ' : '*↩️ 已復原：') + (restored.time ? restored.time + ' ' : '') + (restored.dish_name || '') + '*\n\n👇 點按鈕繼續',
+bodyText: (isEn ? '*↩️ Restored: ' : '*↩️ 已復原：') + (restored.time ? restored.time + ' ' : '') + (restored.dish_name || '') + '*',
 actions: platformContextActions_('today', isEn)
 }));
 return cmdDone_();
@@ -4668,8 +4655,8 @@ isEn ? '📋 Nothing logged today yet. Quick-add a recent meal or send a photo �
 if (ctx.platform === 'whatsapp') {
 var mRows = platformManageMealRows_(mLogs, isEn);
 var mRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
-(isEn ? '📋 Manage records (' + mLogs.length + ' meals today)\nTap a meal to change portion, edit nutrition, log again, or delete.'
-: '📋 管理紀錄（今日共 ' + mLogs.length + ' 餐）\n點一餐，改份量、改營養、再記一次或刪除。') +
+(isEn ? '📋 Manage records (' + mLogs.length + ' today)'
+: '📋 管理紀錄（今日 ' + mLogs.length + ' 餐）') +
 (mLogs.length > 9 ? (isEn ? '\nShowing latest 9.' : '\n顯示最新 9 餐。') : ''),
 isEn ? '📋 Manage' : '📋 管理紀錄', mRows, props, ctx.tokens);
 if (mRes && mRes.success) { trackSend_(mRes); return cmdDone_(); }
@@ -4678,7 +4665,7 @@ var mLines = mLogs.map(function (l, i) {
 return (i + 1) + '. ' + (l.time || '') + ' ' + (l.dish_name || '') + ' ' + (Number(l.calories) || 0) + ' kcal';
 });
 trackSend_(sendPlatformTextWithActions(ctx,
-(isEn ? '📋 Manage records — tap a meal:\n' : '📋 管理紀錄 — 點選一餐管理：\n') + mLines.join('\n'),
+(isEn ? '📋 Manage records\n' : '📋 管理紀錄\n') + mLines.join('\n'),
 props, platformManageMealRows_(mLogs, isEn).map(function (r) {
 return { id: r.id, title: r.title, payload: r.id };
 })));
@@ -4716,7 +4703,7 @@ description: isEn ? 'One-tap log a recent meal' : '一鍵再記最近吃過的' 
 fRows.push({ id: '常用管理', title: isEn ? '⭐ Manage favorites' : '⭐ 常用管理', section: isEn ? 'More' : '更多',
 description: isEn ? 'Add, edit, reorder' : '新增、調整、排序' });
 var fRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
-isEn ? '⭐ Favorites — tap to log:' : '⭐ 常用餐點 — 點選快速記錄：',
+isEn ? '⭐ Favorites' : '⭐ 常用餐點',
 isEn ? 'Favorites' : '常用餐點', fRows, props, ctx.tokens);
 if (fRes && fRes.success) { trackSend_(fRes); return cmdDone_(); }
 }
@@ -4785,7 +4772,7 @@ if (!delFavName) {
 var favs4 = (typeof getUserFavorites === 'function') ? getUserFavorites(userId, props, userGistId) : [];
 if (ctx.platform === 'whatsapp' && favs4.length) {
 var dfRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
-isEn ? '🗑️ Tap a favorite to delete:' : '🗑️ 點選要刪除的常用：',
+isEn ? '🗑️ Delete favorite' : '🗑️ 刪除常用',
 isEn ? 'Delete' : '刪除常用',
 favs4.slice(0, 10).map(function (f) {
 return { id: '刪除常用 ' + String(f.dish_name || '').slice(0, 40), title: String(f.dish_name || '').slice(0, 24),

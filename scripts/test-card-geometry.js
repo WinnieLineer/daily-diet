@@ -303,7 +303,7 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   console.log(okOpts ? '  ✅ 建議長選項完整菜名換行、無 … 吃字、大卡/蛋白質保留' : `  ❌ 建議選項吃字: ${opts.map(b => b.text).join(' | ')}`);
   okOpts ? passed++ : failed++;
   const body = ctx.platformRecommendationCardBody_(longRec, false);
-  const okBody = body.length <= 340 && body.includes('② ') && body.includes('👇');
+  const okBody = body.length <= 340 && body.includes('② ') && !body.includes('點按鈕繼續');
   console.log(okBody ? `  ✅ 建議 body 精簡 ${body.length} 字、編號換行` : `  ❌ 建議 body 太長: ${body.length} ${body}`);
   okBody ? passed++ : failed++;
 }
@@ -370,7 +370,7 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
     boxes.some(b => b.text.includes('card-render-failed') && b.text.includes('quota exceeded')) && boxes.some(b => b.text.includes('Web 42'));
   console.log(ok ? '  ✅ 監控標題完整、5列大字全顯示、失敗列優先可見（細節移卡下文字）' : `  ❌ 監控卡異常: ${boxes.map(b=>b.text).join(' | ')}`);
   ok ? passed++ : failed++;
-  const okBody = src.includes("return '👇 點按鈕繼續';") && !src.includes("parts.push('*' + spec.footer");
+  const okBody = src.includes("return '👇';") && !src.includes("parts.push('*' + spec.footer");
   console.log(okBody ? '  ✅ 卡片 body 不重複 footer' : '  ❌ body 仍重複 footer');
   okBody ? passed++ : failed++;
   const okRetry = src.includes('blob2 = platformRenderCardPng_(spec)') && src.includes('PLATFORM_CARD_OUTCOME_HISTORY');

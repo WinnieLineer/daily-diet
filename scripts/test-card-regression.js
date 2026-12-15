@@ -240,7 +240,7 @@ for (const [cmd, spec] of cmdMap) {
   const dbSrc = fs.readFileSync(path.join(ROOT, 'gas', '02_Database.js'), 'utf8');
   const lineSrc = fs.readFileSync(path.join(ROOT, 'gas', '07_Webhook.js'), 'utf8');
   const okFlow = src.includes('platformManageMealRows_(todayLogs, isEn)') &&
-    src.includes('📋 管理紀錄\\n點一餐') && !src.includes('記錯了嗎？點下面那一餐就能刪除') &&
+    src.includes('📋 管理紀錄') && !src.includes('記錯了嗎？點下面那一餐就能刪除') &&
     src.includes('deleteMealWithUndo_') && src.includes("stashUndoMeal_(userId, snap, todayStr_, 'delete')") &&
     src.includes("text === '復原刪除'") && src.includes('repeatMeal_') &&
     src.includes("text === '最近餐點'") && src.includes('getRecentDaysLogs(userId, 7, props, userGistId, userLang)') &&
@@ -320,7 +320,7 @@ for (const [cmd, spec] of cmdMap) {
   const q1 = ctx.sendPlatformQuickMenu_(qCtx, false, null);
   const q2 = ctx.sendPlatformQuickMenu_(qCtx, false, null);
   const okQuickSend = q1 && q1.success && q2 === null && ctx._quickList &&
-    ctx._quickList.btn === '⚡ 快速選單' && /變灰/.test(ctx._quickList.body) && /喝水 250/.test(ctx._quickList.body) &&
+    ctx._quickList.btn === '⚡ 快速選單' && ctx._quickList.body === '⚡ 快速選單' &&
     ctx.sendPlatformQuickMenu_({ platform: 'messenger', userId: 'FB:1' }, false, null) === null;
   console.log(okQuickSend ? '  ✅ 快速選單補發：WhatsApp 每則只補一次、說明灰按鈕與打字加水、Messenger 不補' : '  ❌ 快速選單補發異常');
   okQuickSend ? passed++ : failed++;
