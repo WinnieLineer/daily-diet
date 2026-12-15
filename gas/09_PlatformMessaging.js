@@ -558,12 +558,47 @@ return { success: false, sentChunks: 0, totalChunks: 0, messageId: '', error: '�
 */
 function platformMainActions_() {
 return [
-{ id: '今日', title: '今日', payload: '今日' },
-{ id: '建議吃什麼', title: '建議吃什麼', payload: '建議吃什麼' },
-{ id: '喝水 500', title: '喝水 500', payload: '喝水 500' },
-{ id: '體重', title: '體重', payload: '體重' },
-{ id: '功能選單', title: '功能選單', payload: '功能選單' }
+{ id: '今日', title: '📊 今日', payload: '今日' },
+{ id: '管理紀錄', title: '📋 管理紀錄', payload: '管理紀錄' },
+{ id: '建議吃什麼', title: '🍽️ 建議吃什麼', payload: '建議吃什麼' },
+{ id: '喝水 500', title: '💧 喝水 500', payload: '喝水 500' },
+{ id: '功能選單', title: '🐼 功能選單', payload: '功能選單' }
 ];
+}
+
+/** 情境動作（每種回覆掛最相關的下一步，不掛千篇一律主選單）。 */
+function platformContextActions_(kind, isEn) {
+var A = {
+today: [
+{ id: '管理紀錄', title: isEn ? '📋 Manage' : '📋 管理紀錄', payload: '管理紀錄' },
+{ id: '建議吃什麼', title: isEn ? '🍽️ What to eat' : '🍽️ 建議吃什麼', payload: '建議吃什麼' },
+{ id: '喝水 500', title: isEn ? '💧 Water 500' : '💧 喝水 500', payload: '喝水 500' }],
+emptyToday: [
+{ id: '最近餐點', title: isEn ? '🕘 Recent meals' : '🕘 最近餐點', payload: '最近餐點' },
+{ id: '常用', title: isEn ? '⭐ Favorites' : '⭐ 常用餐點', payload: '常用' },
+{ id: '拍照', title: isEn ? '📸 Photo log' : '📸 拍照記錄', payload: '拍照' }],
+water: [
+{ id: '喝水 250', title: isEn ? '💧 +250ml' : '💧 再喝 250', payload: '喝水 250' },
+{ id: '喝水 500', title: isEn ? '💧 +500ml' : '💧 再喝 500', payload: '喝水 500' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' }],
+weight: [
+{ id: '體重趨勢', title: isEn ? '📈 Trend' : '📈 體重趨勢', payload: '體重趨勢' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' },
+{ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單', payload: '功能選單' }],
+suggest: [
+{ id: '建議吃什麼', title: isEn ? '🔄 More ideas' : '🔄 換一批', payload: '建議吃什麼' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' },
+{ id: '喝水 500', title: isEn ? '💧 Water 500' : '💧 喝水 500', payload: '喝水 500' }],
+error: [
+{ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單', payload: '功能選單' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' },
+{ id: '說明', title: isEn ? '💡 Help' : '💡 說明', payload: '說明' }],
+undo: [
+{ id: '復原刪除', title: isEn ? '↩️ Undo' : '↩️ 復原刪除', payload: '復原刪除' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' },
+{ id: '管理紀錄', title: isEn ? '📋 Manage' : '📋 管理紀錄', payload: '管理紀錄' }]
+};
+return A[kind] || platformMainActions_();
 }
 
 function platformWhatsAppActions_() {
@@ -589,10 +624,12 @@ unescape(encodeURIComponent('改 ' + baseForPayload + ' 0.5倍')).length > 58) {
 baseForPayload = baseForPayload.slice(0, -1);
 }
 var mults = [0.5, 1, 1.5, 2, 3];
+var curMult = Number(meal && meal.multiplier) || 1;
 var actions = mults.map(function (m) {
+var isCur = Math.abs(curMult - m) < 0.01;
 return {
 id: '改 ' + baseForPayload + ' ' + m + '倍',
-title: isEn ? ('x' + m) : (m + ' 倍'),
+title: (isEn ? ('x' + m) : (m + ' 倍')) + (isCur ? ' ✓' : ''),
 payload: '改 ' + baseForPayload + ' ' + m + '倍',
 mult: m
 };
@@ -679,20 +716,73 @@ platformWhatsAppCtaPayload_(phone, bodyText, label, url),
 }
 
 /**
-* 今日刪除清單列（WhatsApp list 上限 10 列）：最新 10 餐，
-* id 走「刪除確認 <id>」先確認再刪，避免誤點直接刪掉。
+* 管理紀錄清單列（2026-12-15 Winnie：不要「記錯了嗎刪除」，
+* 改管理紀錄中心）：點一餐進該餐動作選單（改份量/改營養/
+* 再記一次/加常用/詳細/刪除），刪除免二次確認、刪完可復原。
+* WhatsApp list 上限 10 列：最新 9 餐 + 功能選單返回列。
 */
-function platformDeleteMealRows_(todayLogs, isEn) {
+function platformManageMealRows_(todayLogs, isEn) {
 var logs = todayLogs || [];
-var start = Math.max(0, logs.length - 10);
-return logs.slice(start).map(function (l, k) {
+var start = Math.max(0, logs.length - 9);
+var rows = logs.slice(start).map(function (l, k) {
 return {
-id: '刪除確認 ' + (l.id || l.timestamp || (start + k + 1)),
-title: ('🗑️ ' + (l.time ? l.time + ' ' : '') + String(l.dish_name || '')).slice(0, 24),
-section: isEn ? 'Delete a record' : '刪除紀錄',
+id: '管理餐點 ' + (l.id || l.timestamp || (start + k + 1)),
+title: ((l.time ? l.time + ' ' : '') + String(l.dish_name || '')).slice(0, 24),
+section: isEn ? 'Manage records' : '管理紀錄',
 description: (Number(l.calories) || 0) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') + (Number(l.protein) || 0) + 'g'
 };
 });
+rows.push({ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單',
+section: isEn ? 'More' : '更多', description: isEn ? 'All features' : '全部功能' });
+return rows;
+}
+
+/** 單餐動作選單列（管理中心第二層）：一餐的全部操作在一處。 */
+function platformMealActionRows_(meal, isEn) {
+var id = (meal && (meal.id || meal.timestamp)) || '';
+var base = platformCleanBaseName_(meal);
+var adjust = isEn ? 'Adjust' : '調整';
+var more = isEn ? 'More' : '更多';
+return [
+{ id: '份量選單 ' + base, title: isEn ? '🔢 Portion' : '🔢 改份量', section: adjust,
+description: isEn ? '0.5x / 1x / 1.5x / 2x / 3x / custom' : '0.5 / 1 / 1.5 / 2 / 3 倍或自訂' },
+{ id: '改熱量蛋白質 ' + base, title: isEn ? '✏️ Kcal + protein' : '✏️ 改營養成分', section: adjust,
+description: (Number(meal && meal.calories) || 0) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') + (Number(meal && meal.protein) || 0) + 'g' },
+{ id: '再記一次 ' + id, title: isEn ? '🔁 Log again' : '🔁 再記一次', section: more,
+description: isEn ? 'Same portion & nutrition, now' : '同份量同營養，記到現在' },
+{ id: '加常用此餐 ' + id, title: isEn ? '⭐ Add to favorites' : '⭐ 加到常用', section: more,
+description: isEn ? 'One-tap log next time' : '下次一鍵記錄' },
+{ id: '詳細 ' + String((meal && meal.dish_name) || ''), title: isEn ? '🔍 Detail' : '🔍 詳細', section: more,
+description: isEn ? 'Carbs, fat, water, coach note' : '碳水、脂肪、水分、教練點評' },
+{ id: '刪除指定 ' + id, title: isEn ? '🗑️ Delete' : '🗑️ 刪除這筆', section: more,
+description: isEn ? 'Deletes right away, undo available' : '直接刪除，刪完可復原' },
+{ id: '管理紀錄', title: isEn ? '↩️ Back to manage' : '↩️ 返回管理紀錄', section: more,
+description: isEn ? "Today's meal list" : '今日餐點清單' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日總結', section: more,
+description: isEn ? 'Daily totals & progress' : '今日總計與進度' }
+];
+}
+
+/**
+* 最近餐點列（quick-add）：近 7 天吃過、去重後最新優先，
+* 點選以原份量原營養一鍵再記（remembered portions）。
+* meals 為已整理好的候選陣列（呼叫端負責去重與快照）。
+*/
+function platformRecentMealRows_(meals, isEn) {
+return (meals || []).slice(0, 9).map(function (m, i) {
+return {
+id: '最近記錄 ' + i,
+title: String(m.dish_name || '').slice(0, 24),
+section: isEn ? 'Recent meals' : '最近餐點',
+description: ((m.date ? m.date.slice(5) + ' · ' : '') + (Number(m.calories) || 0) +
+(isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') + (Number(m.protein) || 0) + 'g').slice(0, 72)
+};
+});
+}
+
+/** 相容舊呼叫：刪除清單已併入管理紀錄，列 id 改走管理中心。 */
+function platformDeleteMealRows_(todayLogs, isEn) {
+return platformManageMealRows_(todayLogs, isEn);
 }
 
 /**
@@ -1916,7 +2006,7 @@ return sendPlatformTextWithActions(ctx, fallbackText, props, opts && opts.action
 }
 
 /** 餐點確認：圖片卡片 + 按鈕，失敗退回文字確認。 */
-function sendPlatformMealConfirm_(ctx, meal, todayLogs, goals, isEn, props) {
+function sendPlatformMealConfirm_(ctx, meal, todayLogs, goals, isEn, props, opts) {
 var spec = platformMealCardSpec_(meal, todayLogs, goals, isEn);
 var totals = platformSumTotals_(todayLogs);
 var targets = platformCardTargets_(goals);
@@ -1950,12 +2040,20 @@ description: a.mult === null
 Math.round(basePro * a.mult * 10) / 10 + 'g')
 };
 });
+if (opts && opts.undoEdit) rows.unshift({ id: '復原修改', title: isEn ? '↩️ Undo edit' : '↩️ 復原修改',
+section: isEn ? 'Undo' : '復原', description: isEn ? 'Back to previous values' : '還原成修改前數值' });
+rows.push({ id: '再記一次 ' + (meal.id || meal.timestamp || ''), title: isEn ? '🔁 Log again' : '🔁 再記一次',
+section: isEn ? 'More' : '更多', description: isEn ? 'Same portion & nutrition' : '同份量同營養再記一筆' });
+rows.push({ id: '加常用此餐 ' + (meal.id || meal.timestamp || ''), title: isEn ? '⭐ Add to favorites' : '⭐ 加到常用',
+section: isEn ? 'More' : '更多', description: isEn ? 'One-tap log next time' : '下次一鍵記錄' });
+rows.push({ id: '管理紀錄', title: isEn ? '📋 Manage records' : '📋 管理紀錄',
+section: isEn ? 'More' : '更多', description: isEn ? 'Edit or delete any meal today' : '改或刪今日任一餐' });
 var listRes = sendWhatsAppList_(
 ctx.userId.replace(/^WA:/, ''),
 (isEn ? '🍽️ Wrong portion for ' : '🍽️ ') + (meal.dish_name || '') +
 (isEn ? '? Pick a multiplier and the record updates right away.' : ' 份量不對嗎？點下面選倍數，記錄會直接更新。'),
 isEn ? '🔢 Portion' : '🔢 調整份量',
-rows, props, ctx.tokens);
+rows.slice(0, 10), props, ctx.tokens);
 res.followUpOk = !!(listRes && listRes.success);
 if (!res.followUpOk) console.warn('⚠️ [WhatsApp] 份量 list 跟隨訊息失敗，卡片已送出');
 }
@@ -1969,7 +2067,7 @@ isEn ? '⚠️ Oops' : '⚠️ 抱歉',
 isEn ? 'Please try again' : '請再試一次',
 '',
 [String(text || '')],
-text, isEn, props);
+text, isEn, props, { actions: platformContextActions_('error', isEn) });
 }
 
 /** 通知型卡片（建議 / 喝水 / 體重 / 語言 / 閒聊 / 錯誤）：通用卡片 + 按鈕，失敗退回文字。 */
@@ -2835,27 +2933,41 @@ platformDailyCardSpec_(todayLogs, goals, isEn),
 platformFormatDailySummary_(ctx.userId, todayLogs, goals, isEn),
 props,
 { noTextFallback: true, bodyText: opts.bodyText,
-actions: opts.actions || (ctx.platform === 'messenger' && todayLogs && todayLogs.length > 0
-? platformMainActions_().concat([{ id: '刪除餐點清單', title: isEn ? '🗑️ Delete record' : '🗑️ 刪除紀錄', payload: '刪除餐點清單' }])
+actions: opts.actions || (ctx.platform === 'messenger'
+? (todayLogs && todayLogs.length > 0 ? platformContextActions_('today', isEn) : platformContextActions_('emptyToday', isEn))
 : undefined) }
 );
 if (cardRes && cardRes.success) {
-// 今日卡後跟刪除清單（2026-12-15 Winnie：今日要能直接刪紀錄，
-// 不用再傳「管理」繞一圈）。WhatsApp list 每餐一列、點選先確認；
- // Messenger 按鈕上限不足以逐餐，改掛「刪除餐點清單」快速回覆入口。
-if (ctx.platform === 'whatsapp' && todayLogs && todayLogs.length > 0) {
-var delRows = platformDeleteMealRows_(todayLogs, isEn);
+// 今日卡後跟「管理紀錄」中心（2026-12-15 Winnie：點一餐選
+// 刪除/改份量/改營養，不要刪除確認流程）。空狀態改掛
+// quick-add 入口（最近/常用/拍照），不留死路。
+if (ctx.platform === 'whatsapp' && !opts.noManageFollow) {
+var hasMeals = todayLogs && todayLogs.length > 0;
+var rows = hasMeals ? platformManageMealRows_(todayLogs, isEn) : [
+{ id: '最近餐點', title: isEn ? '🕘 Recent meals' : '🕘 最近餐點', section: isEn ? 'Quick add' : '快速記錄',
+description: isEn ? 'Log a recent meal in one tap' : '一鍵再記吃過的餐' },
+{ id: '常用', title: isEn ? '⭐ Favorites' : '⭐ 常用餐點', section: isEn ? 'Quick add' : '快速記錄',
+description: isEn ? 'Your saved favorites' : '你存的常用餐點' },
+{ id: '拍照', title: isEn ? '📸 Photo log' : '📸 拍照記錄', section: isEn ? 'Quick add' : '快速記錄',
+description: isEn ? 'Send a photo, AI logs it' : '傳照片，AI 自動記錄' },
+{ id: '喝水 500', title: isEn ? '💧 Water 500' : '💧 喝水 500', section: isEn ? 'Quick add' : '快速記錄',
+description: isEn ? 'Log 500ml water' : '記錄喝水 500ml' },
+{ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單', section: isEn ? 'More' : '更多',
+description: isEn ? 'All features' : '全部功能' }];
 var listRes = sendWhatsAppList_(
 ctx.userId.replace(/^WA:/, ''),
-(isEn ? '🗑️ Wrong record? Tap a meal below to delete it (you will confirm first).'
-: '🗑️ 記錯了嗎？點下面那一餐就能刪除（會先跟你確認，不會直接刪掉）。') +
-(todayLogs.length > 10
-? (isEn ? '\nShowing latest 10; send 刪除 <name> for earlier meals.' : '\n顯示最新 10 餐；更早的傳「刪除 餐名」。')
-: ''),
-isEn ? '🗑️ Delete record' : '🗑️ 刪除紀錄',
-delRows, props, ctx.tokens);
+hasMeals
+? ((isEn ? '📋 Manage records\nTap a meal to change portion, edit nutrition, log again, or delete.'
+: '📋 管理紀錄\n點一餐，改份量、改營養、再記一次或刪除。') +
+(todayLogs.length > 9
+? (isEn ? '\nShowing latest 9; send 管理 for all.' : '\n顯示最新 9 餐；全部傳「管理」。')
+: ''))
+: (isEn ? '🍽️ Nothing logged yet today. Quick-add below, or send a photo / type a meal.'
+: '🍽️ 今天還沒記錄。下面一鍵快速記錄，或直接傳照片 / 打餐名。'),
+hasMeals ? (isEn ? '📋 Manage' : '📋 管理紀錄') : (isEn ? '⚡ Quick add' : '⚡ 快速記錄'),
+rows, props, ctx.tokens);
 cardRes.followUpOk = !!(listRes && listRes.success);
-if (!cardRes.followUpOk) console.warn('⚠️ [WhatsApp] 今日刪除清單跟隨訊息失敗，卡片已送出');
+if (!cardRes.followUpOk) console.warn('⚠️ [WhatsApp] 今日管理清單跟隨訊息失敗，卡片已送出');
 }
 return cardRes;
 }
@@ -3270,7 +3382,7 @@ if (isEn) {
 return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
 'Tap 功能選單 Menu for the full tappable menu.\n' +
 '· Photo / dish name: log a meal. 補記 昨天 <dish>: backfill.\n' +
-'· 今日 Today · 管理 manage · 詳細 detail · 刪除最後一筆 undo\n' +
+'· 今日 Today · 管理紀錄 Manage · 最近餐點 Recent · 復原刪除 Undo\n' +
 '· 建議吃什麼 What to eat · 喝水 500 water · 體重 65 weight · 便便 poop\n' +
 '· 週報 weekly · 昨天 yesterday · 體重趨勢 weight trend\n' +
 '· 常用 favorites · 加常用 拿鐵 150卡 add favorite\n' +
@@ -3283,7 +3395,7 @@ return '🐼 Daily-Diet Panda Coach — all features (' + platformName + ')\n' +
 return '🐼 Daily-Diet 熊貓教練 — 全部功能（' + platformName + '）\n' +
 '點「功能選單」看完整可點選選單。\n' +
 '· 傳照片 / 食物名稱記錄；補記 昨天 雞腿便當 可補記\n' +
-'· 今日 · 管理 · 詳細 · 刪除最後一筆\n' +
+'· 今日 · 管理紀錄（點一餐改份量/改營養/刪除）· 最近餐點 · 復原刪除\n' +
 '· 建議吃什麼 · 喝水 500 · 體重 65 · 便便\n' +
 '· 週報 · 昨天 · 體重趨勢\n' +
 '· 常用 · 加常用 拿鐵 150卡 8蛋\n' +
@@ -3424,9 +3536,9 @@ function platformMenuCategories_(isEn) {
 return [
 { id: 'menu:today', title: isEn ? '📊 Today' : '📊 今日', description: isEn ? 'Summary, meals, manage' : '今日總結、餐點、管理', rows: [
 { id: '今日', title: isEn ? 'Today summary' : '今日總結', description: isEn ? "Today's calories & nutrients" : '查看今日熱量與營養' },
-{ id: '管理', title: isEn ? 'Manage meals' : '管理紀錄', description: isEn ? "Today's meal list" : '今日餐點清單' },
-{ id: '詳細', title: isEn ? 'Meal detail' : '餐點詳細', description: isEn ? 'Detail of last meal' : '查看上一餐詳細' },
-{ id: '刪除最後一筆', title: isEn ? 'Delete last' : '刪除最後一筆', description: isEn ? 'Undo last record' : '撤銷上一筆紀錄' },
+{ id: '管理紀錄', title: isEn ? 'Manage records' : '管理紀錄', description: isEn ? 'Tap a meal: portion, nutrition, delete' : '點一餐改份量、改營養、刪除' },
+{ id: '最近餐點', title: isEn ? 'Recent meals' : '最近餐點', description: isEn ? 'One-tap log a recent meal' : '一鍵再記最近吃過的' },
+{ id: '復原刪除', title: isEn ? 'Undo delete/edit' : '復原刪除', description: isEn ? 'Restore last deleted/edited meal' : '還原剛刪掉或改錯的餐' },
 { id: '建議吃什麼', title: isEn ? 'What to eat' : '建議吃什麼', description: isEn ? 'AI next-meal advice' : 'AI 推薦下一餐' }
 ]},
 { id: 'menu:record', title: isEn ? '✏️ Log' : '✏️ 記錄', description: isEn ? 'Photo, water, weight, poop' : '拍照、喝水、體重、便便', rows: [
@@ -3435,7 +3547,9 @@ return [
 { id: '喝水 250', title: isEn ? 'Water +250ml' : '喝水 250', description: isEn ? 'Log 250ml water' : '記錄喝水 250ml' },
 { id: '體重', title: isEn ? 'Weight' : '體重', description: isEn ? 'History; type 體重 65 to log' : '歷史；打「體重 65」記錄' },
 { id: '便便', title: isEn ? 'Poop log' : '便便打卡', description: isEn ? 'Log bowel movement' : '記錄排便' },
-{ id: '常用', title: isEn ? 'Favorites' : '常用餐點', description: isEn ? 'Quick-log favorites' : '點選快速記錄常用' }
+{ id: '常用', title: isEn ? 'Favorites' : '常用餐點', description: isEn ? 'Quick-log favorites' : '點選快速記錄常用' },
+{ id: '最近餐點', title: isEn ? 'Recent meals' : '最近餐點', description: isEn ? 'One-tap log a recent meal' : '一鍵再記最近吃過的' },
+{ id: '再記上一餐', title: isEn ? 'Log last again' : '再記上一餐', description: isEn ? 'Repeat your last meal now' : '把上一餐再記一筆' }
 ]},
 { id: 'menu:history', title: isEn ? '📈 History' : '📈 歷史趨勢', description: isEn ? 'Weekly, yesterday, charts' : '週報、昨天、圖表', rows: [
 { id: '週報', title: isEn ? 'Weekly report' : '週報', description: isEn ? 'Last 7 days trend' : '近 7 天趨勢' },
@@ -3485,7 +3599,8 @@ function sendPlatformMenu_(ctx, isEn, props, categoryId) {
 var cats = platformMenuCategories_(isEn);
 var cat = null;
 cats.forEach(function (c) { if (c.id === categoryId) cat = c; });
-var rows = cat ? cat.rows : cats.map(function (c) {
+var rows = cat ? cat.rows.concat([{ id: '功能選單', title: isEn ? '↩️ Back to menu' : '↩️ 返回功能選單',
+description: isEn ? 'All categories' : '全部功能分類' }]) : cats.map(function (c) {
 return { id: c.id, title: c.title, description: c.description };
 });
 var body = cat
@@ -3697,7 +3812,14 @@ bindBody = bindSub + ' 🐼';
 }
 trackSend_(sendPlatformNoticeCard_(ctx, bindTitle, bindHero, bindSub,
 [isEn ? '📊 Tap "Today" to see synced records' : '📊 點「今日」看同步後的紀錄',
-isEn ? '🔗 Send "bind status" to check' : '🔗 傳「綁定狀態」可確認綁定'], bindBody, isEn, props));
+isEn ? '🔗 Send "bind status" to check' : '🔗 傳「綁定狀態」可確認綁定'], bindBody, isEn, props,
+{ actions: (result.status === 'ok' || result.status === 'already')
+? [{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' },
+{ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單', payload: '功能選單' },
+{ id: '綁定狀態', title: isEn ? '🔗 Link status' : '🔗 綁定狀態', payload: '綁定狀態' }]
+: [{ id: '綁定碼', title: isEn ? '🔗 Binding code' : '🔗 綁定碼', payload: '綁定碼' },
+{ id: '綁定狀態', title: isEn ? '🔗 Link status' : '🔗 綁定狀態', payload: '綁定狀態' },
+{ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單', payload: '功能選單' }] }));
 return cmdDone_();
 }
 if (text === '解除綁定' || text === '解除绑定' || lower === 'unlink') {
@@ -3820,7 +3942,7 @@ const rec = getMealRecommendationWithAI(userId, todayLogs, goals, text, persona,
 trackSend_(sendPlatformCardReply_(ctx, platformRecommendationCardSpec_(rec, isEn),
 platformFormatRecommendation_(rec, isEn), props,
 // 圖片放完整選項、文字只補充說明
-{ bodyText: platformRecommendationCardBody_(rec, isEn) }));
+{ bodyText: platformRecommendationCardBody_(rec, isEn), actions: platformContextActions_('suggest', isEn) }));
 return cmdDone_();
 }
 
@@ -3855,7 +3977,7 @@ isEn ? '📊 Tap "Today" for the full summary' : '📊 點「今日」看完整�
 isEn
 ? '💧 Logged +' + amount + 'ml of water! Today\'s total: ' + totWat + 'ml. Keep going! 🐼'
 : '💧 已記錄補水 +' + amount + 'ml！今日累計喝水 ' + totWat + 'ml，繼續加油！🐼',
-isEn, props));
+isEn, props, { actions: platformContextActions_('water', isEn) }));
 logAfterSend_('快速喝水', '喝水 ' + amount + 'ml', '+' + amount + 'ml',
 '回傳補水文字：已記錄補水 +' + amount + 'ml (今日累計 ' + totWat + 'ml)', res);
 return cmdDone_();
@@ -3877,7 +3999,7 @@ isEn ? '🐼 Steady beats perfect' : '🐼 穩定記錄比完美更重要'],
 isEn
 ? '⚖️ Weight logged: ' + weight + ' kg. Keep it up! 🐼'
 : '⚖️ 已記錄體重：' + weight + ' 公斤，繼續加油！🐼',
-isEn, props));
+isEn, props, { actions: platformContextActions_('weight', isEn) }));
 logAfterSend_('體重紀錄', '體重 ' + weight + 'kg', weight + 'kg', '已記錄體重', res);
 return cmdDone_();
 }
@@ -3894,7 +4016,7 @@ isEn ? 'Send e.g. "體重 65" to log your weight.' : '輸入「體重 65」就�
 isEn
 ? '⚖️ No weight records yet. Send e.g. "體重 65" to log your weight.'
 : '⚖️ 還沒有體重紀錄，輸入「體重 65」就可以記錄囉！',
-isEn, props));
+isEn, props, { actions: platformContextActions_('weight', isEn) }));
 } else {
 const lines = history.slice(0, 7).map(function (w) {
 return '· ' + (w.date || '') + '：' + w.weight + ' 公斤';
@@ -3905,19 +4027,62 @@ history[0].weight + (isEn ? ' kg' : ' 公斤'),
 isEn ? 'Latest record' : '最新一筆',
 lines,
 (isEn ? '⚖️ Recent weight records:\n' : '⚖️ 最近體重紀錄：\n') + lines.join('\n'),
-isEn, props));
+isEn, props, { actions: platformContextActions_('weight', isEn) }));
 }
 return cmdDone_();
 }
 
 // ===== LINE 功能對等補齊（2026-12-11）=====
-var notice_ = function (title, hero, sub, lines, body) {
-trackSend_(sendPlatformNoticeCard_(ctx, title, hero, sub, lines || [], body, isEn, props));
+var notice_ = function (title, hero, sub, lines, body, opts) {
+trackSend_(sendPlatformNoticeCard_(ctx, title, hero, sub, lines || [], body, isEn, props, opts));
 return cmdDone_();
 };
 var todayStr_ = getTodayDateString();
 var dateOffsetStr_ = function (days) {
 return Utilities.formatDate(new Date(Date.now() - days * 86400000), 'Asia/Taipei', 'yyyy-MM-dd');
+};
+// ---- UX 大檢視共用：刪除免確認+一鍵復原、再記一次（記住份量）----
+var findMealById_ = function (idStr) {
+var logs = cachedTodayLogs_(todayStr_);
+return logs.filter(function (l) { return String(l.id || l.timestamp || '') === String(idStr); })[0] ||
+logs[Number(idStr) - 1] || null;
+};
+var deleteMealWithUndo_ = function (arg, extraNote) {
+var before = cachedTodayLogs_(todayStr_);
+var target = before.filter(function (l) {
+return String(l.id || l.timestamp || '') === String(arg) || String(l.dish_name || '') === String(arg);
+})[0] || null;
+var deleted = (typeof deleteMealLog === 'function')
+? deleteMealLog(userId, isNaN(Number(arg)) ? arg : Number(arg), userGistId, githubPat, props, todayStr_) : false;
+if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
+if (!deleted) return null;
+var snap = (deleted && deleted.dish_name) ? deleted : target;
+if (snap && typeof stashUndoMeal_ === 'function') stashUndoMeal_(userId, snap, todayStr_, 'delete');
+var name = (snap && snap.dish_name) || String(arg);
+var time = (snap && snap.time) || '';
+trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
+bodyText: (isEn ? '*🗑️ Deleted: ' : '*🗑️ 已刪除：') + (time ? time + ' ' : '') + name + '*' +
+(extraNote ? '\n' + extraNote : '') +
+(isEn ? '\n↩️ Deleted by mistake? Tap Undo below (within 10 min).' : '\n↩️ 刪錯了？點下方「復原刪除」（10 分鐘內有效）。') +
+'\n\n👇 點按鈕繼續',
+actions: platformContextActions_('undo', isEn)
+}));
+return deleted;
+};
+var repeatMeal_ = function (src) {
+if (!src) return null;
+var ts = Date.now();
+var meal = Object.assign({}, src, {
+id: ts, timestamp: ts, date: todayStr_,
+time: Utilities.formatDate(new Date(ts), 'Asia/Taipei', 'HH:mm'),
+comment: isEn ? '🔁 Logged again' : '🔁 再記一次',
+panda_comment: src.panda_comment || src.comment || '',
+_forceNew: true
+});
+saveMealLog(userId, meal, userGistId, githubPat, props);
+if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
+trackSend_(sendPlatformMealConfirm_(ctx, meal, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props));
+return meal;
 };
 
 // 功能選單（兩層）/ 選單 / App
@@ -4116,96 +4281,178 @@ return notice_(isEn ? '🔍 Meal detail' : '🔍 餐點詳細', target.dish_name
 (target.time || '') + ' · ' + (Number(target.calories) || 0) + ' kcal', dLines,
 '🔍 ' + (target.dish_name || '') + '\n' + dLines.join('\n'));
 }
-// 刪除確認（今日刪除清單點選後先確認，防誤點；確認鈕 id 走既有「刪除指定 <id>」）
-var delConfirmMatch_ = text.match(/^刪除確認\s+(.+)$/);
-if (delConfirmMatch_) {
-var dcId = delConfirmMatch_[1].trim();
-var dcLogs = cachedTodayLogs_(todayStr_);
-var dcTarget = dcLogs.filter(function (l) { return String(l.id || l.timestamp || '') === dcId; })[0] ||
-dcLogs[Number(dcId) - 1];
-if (!dcTarget) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
-isEn ? '🗑️ That meal was not found (maybe already deleted). Send 今日 to check.' : '🗑️ 找不到這筆（可能已刪除），傳「今日」確認。');
-var dcName = String(dcTarget.dish_name || '');
-var dcActions = [
-{ id: '刪除指定 ' + (dcTarget.id || dcTarget.timestamp || dcId), title: isEn ? '🗑️ Yes, delete' : '🗑️ 確定刪除', payload: '刪除指定 ' + (dcTarget.id || dcTarget.timestamp || dcId) },
-{ id: '今日', title: isEn ? '↩️ Cancel' : '↩️ 取消', payload: '今日' }
-];
-trackSend_(sendPlatformTextWithActions(ctx,
-(isEn ? '🗑️ Delete this record?\n' : '🗑️ 確定要刪除這筆嗎？\n') +
-(dcTarget.time ? dcTarget.time + ' ' : '') + dcName + ' · ' +
-(Number(dcTarget.calories) || 0) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') +
-(Number(dcTarget.protein) || 0) + 'g',
-props, dcActions));
+// 管理餐點中心（點一餐 → 動作選單：改份量/改營養/再記一次/加常用/詳細/刪除）
+var manageMealMatch_ = text.match(/^管理餐點\s+(.+)$/);
+if (manageMealMatch_) {
+var hubMeal = findMealById_(manageMealMatch_[1].trim());
+if (!hubMeal) return notice_(isEn ? '📋 Manage records' : '📋 管理紀錄', isEn ? 'Not found' : '找不到這筆', '', [],
+isEn ? '📋 That meal was not found (maybe deleted). Send 管理紀錄 for the list.' : '📋 找不到這筆（可能已刪除），傳「管理紀錄」看最新清單。',
+{ actions: platformContextActions_('today', isEn) });
+var hubRows = platformMealActionRows_(hubMeal, isEn);
+var hubBody = '📋 ' + (hubMeal.time ? hubMeal.time + ' ' : '') + (hubMeal.dish_name || '') + '\n' +
+(Number(hubMeal.calories) || 0) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') + (Number(hubMeal.protein) || 0) + 'g' +
+(isEn ? '\nWhat would you like to do?' : '\n想怎麼處理這一餐？');
+if (ctx.platform === 'whatsapp') {
+var hubRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''), hubBody,
+isEn ? '📋 Manage' : '📋 管理這餐', hubRows, props, ctx.tokens);
+if (hubRes && hubRes.success) { trackSend_(hubRes); return cmdDone_(); }
+}
+trackSend_(sendPlatformTextWithActions(ctx, hubBody, props,
+hubRows.map(function (r) { return { id: r.id, title: r.title, payload: r.id }; })));
 return cmdDone_();
 }
-// 刪除指定餐點清單（WhatsApp list 點選，刪哪筆由 id 精確指定）
-if (text === '刪除餐點清單' || text === '刪除指定餐點') {
-var delLogs = cachedTodayLogs_(todayStr_);
-if (!delLogs.length) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Nothing to delete' : '沒有可刪的', '', [],
-isEn ? '🗑️ No meal today to delete.' : '🗑️ 今天還沒有餐點可刪除。');
+// 再記一次 / 再記上一餐（同份量同營養一鍵再記，remembered portion）
+var repeatMatch_ = text.match(/^(?:再記一次|再吃一次|repeat)(?:\s+(.+))?$/i);
+if (repeatMatch_ || text === '再記上一餐') {
+var rLogs = cachedTodayLogs_(todayStr_);
+var rSrc = (repeatMatch_ && repeatMatch_[1]) ? findMealById_(repeatMatch_[1].trim()) : rLogs[rLogs.length - 1];
+if (!rSrc) return notice_(isEn ? '🔁 Log again' : '🔁 再記一次', isEn ? 'Nothing to repeat' : '沒有可再記的', '', [],
+isEn ? '🔁 No meal today yet. Send 最近餐點 for recent meals.' : '🔁 今天還沒有餐點，傳「最近餐點」看最近吃過的。',
+{ actions: platformContextActions_('emptyToday', isEn) });
+repeatMeal_(rSrc);
+return cmdDone_();
+}
+// 加常用此餐（一鍵把這一餐存常用，不用打字）
+var favThisMatch_ = text.match(/^加常用此餐\s+(.+)$/);
+if (favThisMatch_) {
+var fMeal = findMealById_(favThisMatch_[1].trim());
+if (!fMeal) return notice_(isEn ? '⭐ Favorites' : '⭐ 常用餐點', isEn ? 'Not found' : '找不到這筆', '', [],
+isEn ? '⭐ That meal was not found. Send 管理紀錄 for the list.' : '⭐ 找不到這筆，傳「管理紀錄」看最新清單。');
+var fItem = { id: Date.now(), dish_name: platformCleanBaseName_(fMeal) || fMeal.dish_name,
+calories: Number(fMeal.calories) || 0, protein: Number(fMeal.protein) || 0,
+carbs: Number(fMeal.carbs) || 0, fat: Number(fMeal.fat) || 0, water: Number(fMeal.water) || 0 };
+if (typeof saveUserFavorite === 'function') saveUserFavorite(userId, fItem, userGistId, githubPat, props);
+return notice_(isEn ? '⭐ Added to favorites' : '⭐ 已加到常用', fItem.dish_name,
+fItem.calories + ' kcal / ' + fItem.protein + 'g', [],
+(isEn ? '⭐ Saved: ' : '⭐ 已加到常用：') + fItem.dish_name + (isEn ? '. Tap 常用 to log it in one tap next time 🐼' : '，下次點「常用」一鍵記錄 🐼'),
+{ actions: [
+{ id: '常用', title: isEn ? '⭐ Favorites' : '⭐ 常用餐點', payload: '常用' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' },
+{ id: '管理紀錄', title: isEn ? '📋 Manage' : '📋 管理紀錄', payload: '管理紀錄' }] });
+}
+// 最近餐點 quick-add（近 7 天去重，點選同份量再記）
+if (text === '最近餐點' || text === '最近' || lower === 'recent') {
+var recentMeals = [];
+try {
+var days = (typeof getRecentDaysLogs === 'function') ? getRecentDaysLogs(userId, 7, props, userGistId, userLang) : [];
+var seenNames = {};
+(days || []).slice().reverse().forEach(function (d) {
+(d.logs || []).slice().reverse().forEach(function (l) {
+var nm = String(l.dish_name || '');
+if (!nm || seenNames[nm] || (typeof isWaterDish_ === 'function' && isWaterDish_(nm))) return;
+seenNames[nm] = true;
+recentMeals.push(Object.assign({}, l, { date: l.date || d.date }));
+});
+});
+} catch (recentErr) { console.warn('⚠️ [平台] 最近餐點查詢失敗:', recentErr); }
+recentMeals = recentMeals.slice(0, 9);
+if (!recentMeals.length) return notice_(isEn ? '🕘 Recent meals' : '🕘 最近餐點', isEn ? 'None yet' : '還沒有', '', [],
+isEn ? '🕘 No recent meals yet. Send a photo or type a meal to log your first one 🐼' : '🕘 最近還沒有餐點，傳照片或打餐名記錄第一餐吧 🐼',
+{ actions: platformContextActions_('emptyToday', isEn) });
+try {
+CacheService.getScriptCache().put('PLATFORM_RECENT_' + ctx.userId, JSON.stringify(recentMeals), 600);
+} catch (recentCacheErr) { console.warn('⚠️ [平台] 最近餐點快照失敗:', recentCacheErr); }
+var recentRows = platformRecentMealRows_(recentMeals, isEn);
+recentRows.push({ id: '常用', title: isEn ? '⭐ Favorites' : '⭐ 常用餐點', section: isEn ? 'More' : '更多',
+description: isEn ? 'Your saved favorites' : '你存的常用餐點' });
 if (ctx.platform === 'whatsapp') {
-var delStart = Math.max(0, delLogs.length - 10);
-var delRows = delLogs.slice(delStart).map(function (l, k) {
-return { id: '刪除確認 ' + (l.id || l.timestamp || (delStart + k + 1)),
-title: ('🗑️ ' + (delStart + k + 1) + '. ' + String(l.dish_name || '')).slice(0, 24),
-description: (l.time || '') + ' · ' + (Number(l.calories) || 0) + ' kcal · ' + (Number(l.protein) || 0) + 'g' };
-});
-var delRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
-(isEn ? '🗑️ Tap the exact meal to delete (' + delLogs.length + ' today):' : '🗑️ 點選要刪除的那一餐（今日共 ' + delLogs.length + ' 餐）：') +
-(delLogs.length > 10 ? (isEn ? '\nShowing latest 10; send 刪除 <name> for earlier meals.' : '\n顯示最新 10 餐；更早的傳「刪除 餐名」。') : ''),
-isEn ? 'Delete meal' : '刪除餐點', delRows, props, ctx.tokens);
-if (delRes && delRes.success) { trackSend_(delRes); return cmdDone_(); }
+var recentRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
+isEn ? '🕘 Recent meals — tap to log again with the same portion:' : '🕘 最近餐點 — 點選以原份量再記一次：',
+isEn ? '🕘 Recent' : '🕘 最近餐點', recentRows.slice(0, 10), props, ctx.tokens);
+if (recentRes && recentRes.success) { trackSend_(recentRes); return cmdDone_(); }
 }
-var delLines = delLogs.map(function (l, i) {
-return (i + 1) + '. ' + (l.time || '') + ' ' + (l.dish_name || '') + ' ' + (Number(l.calories) || 0) + ' kcal';
-});
-return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', delLogs.length + (isEn ? ' meals' : ' 餐'), '',
-delLines, (isEn ? '🗑️ Send 刪除 <number> or 刪除 <name>:\n' : '🗑️ 傳「刪除 編號」或「刪除 餐名」：\n') + delLines.join('\n'));
+trackSend_(sendPlatformTextWithActions(ctx,
+(isEn ? '🕘 Recent meals — tap to log again:\n' : '🕘 最近餐點 — 點選再記一次：\n') +
+recentMeals.map(function (m, i) { return (i + 1) + '. ' + m.dish_name + ' ' + (Number(m.calories) || 0) + ' kcal'; }).join('\n'),
+props, recentRows.map(function (r) { return { id: r.id, title: r.title, payload: r.id }; })));
+return cmdDone_();
 }
-var delByIdMatch_ = text.match(/^刪除指定\s+(.+)$/);
-if (delByIdMatch_) {
-var delTargetId = delByIdMatch_[1].trim();
-var delBefore = cachedTodayLogs_(todayStr_);
-var delTarget = delBefore.filter(function (l) { return String(l.id || l.timestamp || '') === delTargetId; })[0];
-var delDone = (typeof deleteMealLog === 'function')
-? deleteMealLog(userId, isNaN(Number(delTargetId)) ? delTargetId : Number(delTargetId), userGistId, githubPat, props, todayStr_) : false;
+var recentLogMatch_ = text.match(/^最近記錄\s+(\d+)$/);
+if (recentLogMatch_) {
+var recentSnap = null;
+try {
+var recentRaw = CacheService.getScriptCache().get('PLATFORM_RECENT_' + ctx.userId);
+if (recentRaw) recentSnap = JSON.parse(recentRaw)[Number(recentLogMatch_[1])];
+} catch (recentReadErr) {}
+if (!recentSnap) return notice_(isEn ? '🕘 Recent meals' : '🕘 最近餐點', isEn ? 'Expired' : '清單已過期', '', [],
+isEn ? '🕘 That list expired. Send 最近餐點 again.' : '🕘 清單已過期，再傳一次「最近餐點」。',
+{ actions: platformContextActions_('emptyToday', isEn) });
+repeatMeal_(recentSnap);
+return cmdDone_();
+}
+// 復原刪除 / 復原修改（刪錯、改錯一鍵還原；業界 snackbar undo）
+if (text === '復原刪除' || text === '復原修改' || text === '復原' || text === '撤銷' || lower === 'undo') {
+var snap = (typeof popUndoMeal_ === 'function') ? popUndoMeal_(userId) : null;
+if (!snap || !snap.meal) {
+if (text === '復原' || text === '撤銷' || lower === 'undo') {
+return notice_(isEn ? '↩️ Undo' : '↩️ 復原', isEn ? 'Nothing to undo' : '沒有可復原的', '', [],
+isEn ? '↩️ Nothing to undo in the last 10 min. Want to delete the last meal instead?' : '↩️ 最近 10 分鐘沒有可復原的刪除或修改。要改刪掉最後一筆嗎？',
+{ actions: [
+{ id: '刪除最後一筆', title: isEn ? '🗑️ Delete last' : '🗑️ 刪除最後一筆', payload: '刪除最後一筆' },
+{ id: '管理紀錄', title: isEn ? '📋 Manage' : '📋 管理紀錄', payload: '管理紀錄' },
+{ id: '今日', title: isEn ? '📊 Today' : '📊 今日', payload: '今日' }] });
+}
+return notice_(isEn ? '↩️ Undo' : '↩️ 復原', isEn ? 'Expired' : '已過期', '', [],
+isEn ? '↩️ Undo window (10 min) has passed. Send 管理紀錄 to manage meals.' : '↩️ 復原時限（10 分鐘）已過，傳「管理紀錄」管理餐點。',
+{ actions: platformContextActions_('today', isEn) });
+}
+if (snap.kind === 'edit') {
+var restoreUpd = Object.assign({}, snap.meal);
+if (typeof updateOrSaveMealLog === 'function') updateOrSaveMealLog(userId, restoreUpd, userGistId, githubPat, props);
 if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
-if (!delDone) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
-isEn ? '🗑️ That meal was not found (maybe already deleted). Send 管理 to see the list.' : '🗑️ 找不到這筆（可能已刪除），傳「管理」看最新清單。');
-var delName = (delDone && delDone.dish_name) || (delTarget && delTarget.dish_name) || '';
-var delTime = (delDone && delDone.time) || (delTarget && delTarget.time) || '';
-// 刪完直接回更新後的今日卡（含新的刪除清單），不用再傳「今日」
+trackSend_(sendPlatformMealConfirm_(ctx, restoreUpd, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props));
+return cmdDone_();
+}
+var restored = Object.assign({}, snap.meal, { date: snap.date || todayStr_ });
+saveMealLog(userId, restored, userGistId, githubPat, props);
+if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
 trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
-bodyText: (isEn ? '*🗑️ Deleted: ' : '*🗑️ 已刪除：') + (delTime ? delTime + ' ' : '') + delName + '*\n\n👇 點按鈕繼續'
+bodyText: (isEn ? '*↩️ Restored: ' : '*↩️ 已復原：') + (restored.time ? restored.time + ' ' : '') + (restored.dish_name || '') + '*\n\n👇 點按鈕繼續',
+actions: platformContextActions_('today', isEn)
 }));
 return cmdDone_();
 }
-// 管理紀錄（清單點選看詳細）
+// 刪除確認（舊按鈕相容）：意圖已明確，直接刪+可復原，不再二次確認
+var delConfirmMatch_ = text.match(/^刪除確認\s+(.+)$/);
+var delByIdMatch_ = text.match(/^刪除指定\s+(.+)$/);
+if (delConfirmMatch_ || delByIdMatch_) {
+var delArgId = (delConfirmMatch_ || delByIdMatch_)[1].trim();
+var delTargetMeal = findMealById_(delArgId);
+if (!deleteMealWithUndo_((delTargetMeal && (delTargetMeal.id || delTargetMeal.timestamp)) || delArgId)) {
+return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
+isEn ? '🗑️ That meal was not found (maybe already deleted). Send 管理紀錄 for the list.' : '🗑️ 找不到這筆（可能已刪除），傳「管理紀錄」看最新清單。',
+{ actions: platformContextActions_('today', isEn) });
+}
+return cmdDone_();
+}
+// 刪除餐點清單（舊入口）→ 管理紀錄中心
+if (text === '刪除餐點清單' || text === '刪除指定餐點') {
+text = '管理紀錄';
+}
+// 管理紀錄中心：點一餐進動作選單（改份量/改營養/再記/加常用/詳細/刪除）
 if (text === '管理' || text === '管理紀錄' || text === '清單' || text === '紀錄' || lower === 'manage') {
 var mLogs = cachedTodayLogs_(todayStr_);
-if (ctx.platform === 'whatsapp' && mLogs.length) {
-// WhatsApp list 上限 10 列：顯示最新 8 餐（編號保留原始序號）+ 刪除指定餐點 + 刪除最後一筆
-var mStart = Math.max(0, mLogs.length - 8);
-var mRows = mLogs.slice(mStart).map(function (l, k) {
-return { id: '詳細 ' + (mStart + k + 1), title: (mStart + k + 1) + '. ' + String(l.dish_name || '').slice(0, 20),
-description: (l.time || '') + ' · ' + (Number(l.calories) || 0) + ' kcal' };
-});
-mRows.push({ id: '刪除餐點清單', title: isEn ? '🗑️ Delete a meal' : '🗑️ 刪除指定餐點', description: isEn ? 'Pick the exact meal' : '點選要刪的那一餐' });
-mRows.push({ id: '刪除最後一筆', title: isEn ? 'Delete last' : '刪除最後一筆', description: isEn ? 'Undo last record' : '撤銷上一筆' });
+if (!mLogs.length) return notice_(isEn ? '📋 Manage records' : '📋 管理紀錄', isEn ? 'Nothing yet today' : '今天還沒記錄', '', [],
+isEn ? '📋 Nothing logged today yet. Quick-add a recent meal or send a photo 🐼' : '📋 今天還沒記錄，先一鍵記最近吃過的，或傳照片記錄 🐼',
+{ actions: platformContextActions_('emptyToday', isEn) });
+if (ctx.platform === 'whatsapp') {
+var mRows = platformManageMealRows_(mLogs, isEn);
 var mRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
-(isEn ? "📋 Today's meals (" + mLogs.length + ") — tap for detail:" : '📋 今日餐點（共 ' + mLogs.length + ' 餐）— 點選看詳細：') +
-(mLogs.length > 8 ? (isEn ? '\nShowing latest 8; send 詳細 <number> for earlier meals.' : '\n顯示最新 8 餐；較早的傳「詳細 <編號>」查看。') : ''),
-isEn ? 'Meals' : '餐點清單', mRows, props, ctx.tokens);
+(isEn ? '📋 Manage records (' + mLogs.length + ' meals today)\nTap a meal to change portion, edit nutrition, log again, or delete.'
+: '📋 管理紀錄（今日共 ' + mLogs.length + ' 餐）\n點一餐，改份量、改營養、再記一次或刪除。') +
+(mLogs.length > 9 ? (isEn ? '\nShowing latest 9.' : '\n顯示最新 9 餐。') : ''),
+isEn ? '📋 Manage' : '📋 管理紀錄', mRows, props, ctx.tokens);
 if (mRes && mRes.success) { trackSend_(mRes); return cmdDone_(); }
 }
 var mLines = mLogs.map(function (l, i) {
 return (i + 1) + '. ' + (l.time || '') + ' ' + (l.dish_name || '') + ' ' + (Number(l.calories) || 0) + ' kcal';
 });
-return notice_(isEn ? "📋 Today's meals" : '📋 今日餐點清單',
-mLogs.length + (isEn ? ' meals' : ' 餐'), '',
-mLines.length ? mLines : [isEn ? 'No meals yet.' : '還沒有餐點。'],
-(isEn ? "📋 Today's meals\n" : '📋 今日餐點\n') + mLines.join('\n') +
-(isEn ? '\nSend 詳細 <name> for detail, 刪除 <name> to delete.' : '\n傳「詳細 餐名」看詳細、「刪除 餐名」刪除。'));
+trackSend_(sendPlatformTextWithActions(ctx,
+(isEn ? '📋 Manage records — tap a meal:\n' : '📋 管理紀錄 — 點選一餐管理：\n') + mLines.join('\n'),
+props, platformManageMealRows_(mLogs, isEn).map(function (r) {
+return { id: r.id, title: r.title, payload: r.id };
+})));
+return cmdDone_();
 }
 // 便便
 var poopMatch_ = text.match(/^(?:排便|大便|便便|便便打卡|上廁所|poop|💩)(?:\s*(.+))?$/i);
@@ -4229,10 +4476,15 @@ isEn ? 'Latest weight' : '最新體重', tLines,
 if (text === '常用' || text === '收藏' || text === '常用餐點' || lower === 'favorites' || lower === 'fav') {
 var favs = (typeof getUserFavorites === 'function') ? getUserFavorites(userId, props, userGistId) : [];
 if (ctx.platform === 'whatsapp' && favs.length) {
-var fRows = favs.slice(0, 10).map(function (f) {
+var fRows = favs.slice(0, 8).map(function (f) {
 return { id: '常用記錄 ' + String(f.dish_name || '').slice(0, 40), title: String(f.dish_name || '').slice(0, 24),
+section: isEn ? 'Favorites' : '常用餐點',
 description: (Number(f.calories) || 0) + ' kcal / ' + (Number(f.protein) || 0) + 'g' };
 });
+fRows.push({ id: '最近餐點', title: isEn ? '🕘 Recent meals' : '🕘 最近餐點', section: isEn ? 'More' : '更多',
+description: isEn ? 'One-tap log a recent meal' : '一鍵再記最近吃過的' });
+fRows.push({ id: '常用管理', title: isEn ? '⭐ Manage favorites' : '⭐ 常用管理', section: isEn ? 'More' : '更多',
+description: isEn ? 'Add, edit, reorder' : '新增、調整、排序' });
 var fRes = sendWhatsAppList_(ctx.userId.replace(/^WA:/, ''),
 isEn ? '⭐ Favorites — tap to log:' : '⭐ 常用餐點 — 點選快速記錄：',
 isEn ? 'Favorites' : '常用餐點', fRows, props, ctx.tokens);
@@ -4243,7 +4495,11 @@ return notice_(isEn ? '⭐ Favorites' : '⭐ 常用餐點',
 favs.length + (isEn ? ' items' : ' 項'), '',
 fLines.length ? fLines : [isEn ? 'None yet. Send 加常用說明' : '還沒有，傳「加常用說明」看教學'],
 (isEn ? '⭐ Favorites\n' : '⭐ 常用餐點\n') + fLines.join('\n') +
-(isEn ? '\nSend 常用記錄 <name> to log.' : '\n傳「常用記錄 餐名」快速記錄。'));
+(isEn ? '\nSend 常用記錄 <name> to log.' : '\n傳「常用記錄 餐名」快速記錄。'),
+{ actions: [
+{ id: '最近餐點', title: isEn ? '🕘 Recent meals' : '🕘 最近餐點', payload: '最近餐點' },
+{ id: '加常用說明', title: isEn ? '⭐ How to add' : '⭐ 如何加常用', payload: '加常用說明' },
+{ id: '功能選單', title: isEn ? '🐼 Menu' : '🐼 功能選單', payload: '功能選單' }] });
 }
 var favLogMatch_ = text.match(/^常用記錄\s+(.+)$/);
 if (favLogMatch_) {
@@ -4321,44 +4577,40 @@ if (typeof reorderUserFavorites === 'function') reorderUserFavorites(userId, fav
 return notice_(isEn ? '⭐ Favorites reordered' : '⭐ 常用已排序', favMoveMatch_[2].trim(), '', [],
 (isEn ? '⭐ Reordered: ' : '⭐ 已調整順序：') + favMoveMatch_[2].trim() + ' 🐼');
 }
-// 刪除最後一筆 / 刪除餐名
-if (text === '刪除最後一筆' || text === '刪除上一筆' || text === '復原' || text === '撤銷' || lower === 'undo') {
+// 刪除最後一筆 / 刪除餐名（直接刪 + 一鍵復原）
+if (text === '刪除最後一筆' || text === '刪除上一筆') {
 var uLogs = cachedTodayLogs_(todayStr_);
 var lastMeal = uLogs[uLogs.length - 1];
 if (!lastMeal) return notice_(isEn ? '🗑️ Delete last' : '🗑️ 刪除最後一筆', isEn ? 'Nothing to delete' : '沒有可刪的', '', [],
-isEn ? '🗑️ No meal today to delete.' : '🗑️ 今天還沒有餐點可刪除。');
-if (typeof deleteMealLog === 'function') deleteMealLog(userId, lastMeal.id || lastMeal.dish_name, userGistId, githubPat, props, todayStr_);
-if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
-trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
-bodyText: (isEn ? '*🗑️ Deleted last record: ' : '*🗑️ 已刪除最後一筆：') + (lastMeal.dish_name || '') + '*\n\n👇 點按鈕繼續'
-}));
+isEn ? '🗑️ No meal today to delete.' : '🗑️ 今天還沒有餐點可刪除。',
+{ actions: platformContextActions_('emptyToday', isEn) });
+deleteMealWithUndo_(lastMeal.id || lastMeal.timestamp || lastMeal.dish_name);
 return cmdDone_();
 }
 var delMealMatch_ = text.match(/^(?:刪除|移除)\s+(.+)$/);
-if (delMealMatch_ && text.indexOf('刪除所有') !== 0 && text.indexOf('刪除常用') !== 0 && text.indexOf('刪除指定') !== 0) {
+if (delMealMatch_ && text.indexOf('刪除所有') !== 0 && text.indexOf('刪除常用') !== 0 && text.indexOf('刪除指定') !== 0 && text.indexOf('刪除確認') !== 0) {
 var delQuery = delMealMatch_[1].trim().replace(/^第\s*(\d+)\s*筆$/, '$1');
 var delLogsBefore = cachedTodayLogs_(todayStr_);
 var delArg = delQuery;
 if (/^\d{1,2}$/.test(delQuery)) {
 var delIdx = Number(delQuery) - 1;
 if (!delLogsBefore[delIdx]) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'No such number' : '沒有這個編號', '', [],
-(isEn ? '🗑️ Only ' + delLogsBefore.length + ' meals today. Send 管理 for the list.' : '🗑️ 今日只有 ' + delLogsBefore.length + ' 餐，傳「管理」看清單。'));
+(isEn ? '🗑️ Only ' + delLogsBefore.length + ' meals today. Send 管理紀錄 for the list.' : '🗑️ 今日只有 ' + delLogsBefore.length + ' 餐，傳「管理紀錄」看清單。'),
+{ actions: platformContextActions_('today', isEn) });
 delArg = delLogsBefore[delIdx].id || delLogsBefore[delIdx].timestamp || delQuery;
 }
-var delResult = (typeof deleteMealLog === 'function')
-? deleteMealLog(userId, isNaN(Number(delArg)) ? delArg : Number(delArg), userGistId, githubPat, props, todayStr_) : false;
-if (msgCache && msgCache.todayLogsByDate) delete msgCache.todayLogsByDate[todayStr_];
-if (!delResult) return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
-(isEn ? '🗑️ No meal matching "' + delQuery + '" today. Send 管理 for the list.' : '🗑️ 今日找不到「' + delQuery + '」，傳「管理」看清單。'));
-var delDish = delResult.dish_name || delQuery;
-var delRemainSame = cachedTodayLogs_(todayStr_).filter(function (l) {
-return String(l.dish_name || '').indexOf(delQuery) >= 0 || String(l.dish_name || '') === String(delDish);
+var delSameCount = delLogsBefore.filter(function (l) {
+return String(l.dish_name || '').indexOf(delQuery) >= 0;
 }).length;
-trackSend_(sendPlatformDailySummary_(ctx, cachedTodayLogs_(todayStr_), cachedGoals_(), isEn, props, {
-bodyText: (isEn ? '*🗑️ Deleted: ' : '*🗑️ 已刪除：') + (delResult.time ? delResult.time + ' ' : '') + delDish + '*' +
-(delRemainSame > 0 ? (isEn ? '\n' + delRemainSame + ' more with the same name remain — send 刪除 ' + delQuery + ' again to remove another.' : '\n還有 ' + delRemainSame + ' 筆同名紀錄，再傳一次「刪除 ' + delQuery + '」可再刪一筆。') : '') +
-'\n\n👇 點按鈕繼續'
-}));
+var delNote = delSameCount > 1
+? (isEn ? delSameCount - 1 + ' more with the same name remain — send 刪除 ' + delQuery + ' again to remove another.'
+: '還有 ' + (delSameCount - 1) + ' 筆同名紀錄，再傳一次「刪除 ' + delQuery + '」可再刪一筆。')
+: '';
+if (!deleteMealWithUndo_(delArg, delNote)) {
+return notice_(isEn ? '🗑️ Delete meal' : '🗑️ 刪除餐點', isEn ? 'Not found' : '找不到這筆', '', [],
+(isEn ? '🗑️ No meal matching "' + delQuery + '" today. Send 管理紀錄 for the list.' : '🗑️ 今日找不到「' + delQuery + '」，傳「管理紀錄」看清單。'),
+{ actions: platformContextActions_('today', isEn) });
+}
 return cmdDone_();
 }
 // 份量選單 / 自訂倍數（meal 卡倍數選項的入口）
@@ -4532,13 +4784,14 @@ comment: String(mmTarget.comment || '').replace(/\s*\(.*倍.*份量\)/g, '').rep
 (mult_ === 1 ? '' : (isEn ? ' (' + mult_ + 'x portion)' : ' (' + mult_ + '倍份量)')),
 panda_comment: String(mmTarget.panda_comment || mmTarget.comment || '')
 .replace(/\s*\(.*倍.*份量\)/g, '').replace(/\s*\(.*x portion\)/gi, '') };
+if (typeof stashUndoMeal_ === 'function') stashUndoMeal_(userId, mmTarget, todayStr_, 'edit');
 var updatedMeal = (typeof updateOrSaveMealLog === 'function')
 ? updateOrSaveMealLog(userId, upd, userGistId, githubPat, props) : null;
 var mmMeal = Object.assign({}, mmTarget, upd, updatedMeal || {});
 var mmTodayLogs = mmLogs.map(function (l) { return l === mmTarget ? mmMeal : l; });
 if (msgCache && msgCache.todayLogsByDate) msgCache.todayLogsByDate[todayStr_] = mmTodayLogs;
 // 調整後回新 meal 卡（含倍數選項，可再調整）
-trackSend_(sendPlatformMealConfirm_(ctx, mmMeal, mmTodayLogs, cachedGoals_(), isEn, props));
+trackSend_(sendPlatformMealConfirm_(ctx, mmMeal, mmTodayLogs, cachedGoals_(), isEn, props, { undoEdit: true }));
 return cmdDone_();
 }
 // 改餐點數值（改 熱量 500 / 改 蛋白質 30 / 改 橘子 熱量 500；meal 卡改熱量/改蛋白質待輸入也走這裡）
@@ -4574,12 +4827,13 @@ if (eUpd.calories != null) eUpd.baseCalories = Math.round(eUpd.calories / eMult)
 if (eUpd.protein != null) eUpd.baseProtein = Math.round(eUpd.protein / eMult * 10) / 10;
 if (eUpd.carbs != null) eUpd.baseCarbs = Math.round(eUpd.carbs / eMult * 10) / 10;
 if (eUpd.fat != null) eUpd.baseFat = Math.round(eUpd.fat / eMult * 10) / 10;
+if (typeof stashUndoMeal_ === 'function') stashUndoMeal_(userId, eTarget, todayStr_, 'edit');
 var eUpdated = (typeof updateOrSaveMealLog === 'function')
 ? updateOrSaveMealLog(userId, eUpd, userGistId, githubPat, props) : null;
 var eMeal = Object.assign({}, eTarget, eUpd, eUpdated || {});
 var eTodayLogs = eLogs.map(function (l) { return l === eTarget ? eMeal : l; });
 if (msgCache && msgCache.todayLogsByDate) msgCache.todayLogsByDate[todayStr_] = eTodayLogs;
-trackSend_(sendPlatformMealConfirm_(ctx, eMeal, eTodayLogs, cachedGoals_(), isEn, props));
+trackSend_(sendPlatformMealConfirm_(ctx, eMeal, eTodayLogs, cachedGoals_(), isEn, props, { undoEdit: true }));
 return cmdDone_();
 }
 }

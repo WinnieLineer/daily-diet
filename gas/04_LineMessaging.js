@@ -115,6 +115,25 @@ function sendLineLoadingAnimation(userId, accessToken, loadingSeconds) {
  * 為訊息物件掛載「餐點倍數調整」專屬快速回復氣泡
  * (0.5x, 1x, 1.5x, 2x, 自訂倍數, 飯減半, 總結, 常用, 喝水, 撤回)
  */
+/**
+ * 刪除後掛「復原刪除」快速回復（業界 snackbar undo，免二次確認）。
+ * 回傳 quickReply 物件，Flex 與文字訊息都可掛。
+ */
+function undoDeleteQuickReply_(isEn) {
+  return { items: [
+    { type: "action", action: { type: "postback",
+      label: isEn ? "↩️ Undo Delete" : "↩️ 復原刪除",
+      data: JSON.stringify({ action: "undoDelete" }),
+      displayText: isEn ? "↩️ Undo delete" : "↩️ 復原刪除" } },
+    { type: "action", action: { type: "message",
+      label: isEn ? "📊 Today" : "📊 今日總結",
+      text: isEn ? "Today" : "今日" } },
+    { type: "action", action: { type: "message",
+      label: isEn ? "📋 Manage" : "📋 管理紀錄",
+      text: isEn ? "Manage" : "管理紀錄" } }
+  ]};
+}
+
 function attachMealMultiplierQuickReply(message, meal, userId, props) {
   if (!message) return message;
   try {
@@ -223,6 +242,17 @@ function attachMealMultiplierQuickReply(message, meal, userId, props) {
         label: isEn ? "💧 +500ml Water" : "💧 喝水 500",
         data: JSON.stringify({ action: "quickWater", amount: 500 }),
         displayText: isEn ? "💧 Drink 500ml water" : "💧 喝水 500ml"
+      }
+    });
+
+    // 6.5 🔁 再記一次（同份量同營養，remembered portion）
+    items.push({
+      type: "action",
+      action: {
+        type: "postback",
+        label: isEn ? "🔁 Log Again" : "🔁 再記一次",
+        data: JSON.stringify({ action: "repeatMeal", id: mealId }),
+        displayText: isEn ? "🔁 Log again" : "🔁 再記一次"
       }
     });
 

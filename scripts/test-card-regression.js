@@ -51,7 +51,9 @@ for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'pla
   'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardSpec_',
   'platformCleanBaseName_', 'platformPortionActions_', 'platformParseCalProInput_', 'platformEditCalProTemplate_',
-  'platformDeleteMealRows_', 'platformWhatsAppPrefillUrl_', 'platformWhatsAppCtaPayload_',
+  'platformDeleteMealRows_', 'platformManageMealRows_', 'platformMealActionRows_', 'platformRecentMealRows_',
+  'platformMainActions_', 'platformContextActions_',
+  'platformWhatsAppPrefillUrl_', 'platformWhatsAppCtaPayload_',
   'adminPlatformCountsText_', 'adminMonitorLines_', 'adminMonitorCardLines_', 'adminMonitorDetailText_', 'adminMonitorCardSpec_'])
   vm.runInContext(extractFunction(fn), ctx);
 
@@ -167,17 +169,51 @@ for (const [cmd, spec] of cmdMap) {
     { id: 111, time: '09:57', dish_name: '馬修優格蘋果百香優格飲', calories: 180, protein: 6 },
     { id: 222, time: '10:27', dish_name: '五桔國際四寶堅果', calories: 180, protein: 5 },
     { id: 333, time: '10:28', dish_name: '自訂小點心', calories: 118, protein: 3 }];
-  const rows = ctx.platformDeleteMealRows_(logs3, false);
-  const okRows = rows.length === 3 &&
-    rows.every(r => /^刪除確認 \d+$/.test(r.id) && r.title.length <= 24 && r.description.length <= 72) &&
-    rows[0].id === '刪除確認 111' && /180 大卡/.test(rows[0].description);
-  console.log(okRows ? '  ✅ 今日刪除清單：每餐一列、id 走刪除確認、標題/說明在 WhatsApp 上限內' : '  ❌ 今日刪除清單異常 ' + JSON.stringify(rows));
+  // 管理紀錄中心（2026-12-15 Winnie：不要刪除確認，點一餐選動作）
+  const rows = ctx.platformManageMealRows_(logs3, false);
+  const okRows = rows.length === 4 &&
+    rows.slice(0, 3).every(r => /^管理餐點 \d+$/.test(r.id) && r.title.length <= 24 && r.description.length <= 72 && !r.title.includes('🗑️')) &&
+    rows[0].id === '管理餐點 111' && /180 大卡/.test(rows[0].description) &&
+    rows[3].id === '功能選單';
+  console.log(okRows ? '  ✅ 管理紀錄清單：每餐一列進管理中心、無垃圾桶前綴、含返回選單列' : '  ❌ 管理清單異常 ' + JSON.stringify(rows));
   okRows ? passed++ : failed++;
   const many = Array.from({ length: 16 }, (_, i) => ({ id: 1000 + i, time: '08:00', dish_name: '餐點' + i, calories: 100, protein: 5 }));
-  const rowsMany = ctx.platformDeleteMealRows_(many, false);
-  const okMany = rowsMany.length === 10 && rowsMany[0].id === '刪除確認 1006' && rowsMany[9].id === '刪除確認 1015';
-  console.log(okMany ? '  ✅ 今日刪除清單 16 餐只顯示最新 10 列（WhatsApp 上限）' : '  ❌ 刪除清單列數異常');
+  const rowsMany = ctx.platformManageMealRows_(many, false);
+  const okMany = rowsMany.length === 10 && rowsMany[0].id === '管理餐點 1007' && rowsMany[8].id === '管理餐點 1015' && rowsMany[9].id === '功能選單';
+  console.log(okMany ? '  ✅ 管理清單 16 餐顯示最新 9 餐 + 返回列（WhatsApp 10 列上限）' : '  ❌ 管理清單列數異常');
   okMany ? passed++ : failed++;
+  const hub = ctx.platformMealActionRows_({ ...logs3[0], multiplier: 1.5 }, false);
+  const hubIds = hub.map(r => r.id);
+  const okHub = hub.length === 8 &&
+    hubIds.some(id => id.startsWith('份量選單 ')) &&
+    hubIds.some(id => id.startsWith('改熱量蛋白質 ')) &&
+    hubIds.includes('再記一次 111') && hubIds.includes('加常用此餐 111') &&
+    hubIds.includes('刪除指定 111') && hubIds.includes('管理紀錄') && hubIds.includes('今日') &&
+    !hubIds.some(id => id.startsWith('刪除確認')) &&
+    hub.every(r => r.title.length <= 24 && r.description.length <= 72);
+  console.log(okHub ? '  ✅ 單餐管理中心：改份量/改營養/再記/加常用/詳細/直接刪除/返回，標籤在上限內' : '  ❌ 管理中心異常 ' + JSON.stringify(hubIds));
+  okHub ? passed++ : failed++;
+  const recentRows = ctx.platformRecentMealRows_(
+    [{ dish_name: '牛肉麵', calories: 650, protein: 35, date: '2026-12-14' },
+     { dish_name: '雞胸沙拉', calories: 420, protein: 40, date: '2026-12-13' }], false);
+  const okRecent = recentRows.length === 2 && recentRows[0].id === '最近記錄 0' &&
+    /12-14/.test(recentRows[0].description) && /650 大卡/.test(recentRows[0].description);
+  console.log(okRecent ? '  ✅ 最近餐點 quick-add 列：日期+熱量蛋白質、點選再記' : '  ❌ 最近餐點列異常');
+  okRecent ? passed++ : failed++;
+  const mainActs = ctx.platformMainActions_();
+  const okMain = mainActs[1].id === '管理紀錄' && mainActs.every(a => a.title.length <= 20);
+  console.log(okMain ? '  ✅ 主動作含管理紀錄、標籤在 WhatsApp 按鈕上限內' : '  ❌ 主動作異常');
+  okMain ? passed++ : failed++;
+  const ctxActs = ['today', 'emptyToday', 'water', 'weight', 'suggest', 'error', 'undo']
+    .map(k => ctx.platformContextActions_(k, false));
+  const okCtx = ctxActs.every(list => list.length === 3 && list.every(a => a.title.length <= 20)) &&
+    ctxActs[6][0].id === '復原刪除' && ctxActs[1][0].id === '最近餐點';
+  console.log(okCtx ? '  ✅ 情境動作：今日/空狀態/喝水/體重/建議/錯誤/復原皆有下一步' : '  ❌ 情境動作異常');
+  okCtx ? passed++ : failed++;
+  const portionCur = ctx.platformPortionActions_({ ...logs3[0], multiplier: 1.5 }, false);
+  const okCur = portionCur.some(a => a.title === '1.5 倍 ✓') && !portionCur.some(a => a.title === '1 倍 ✓');
+  console.log(okCur ? '  ✅ 份量選項標示目前倍數 ✓（smart default 可見）' : '  ❌ 目前倍數標示異常');
+  okCur ? passed++ : failed++;
   const acts = ctx.platformPortionActions_(logs3[0], false);
   const okActs = acts.some(a => a.id === '改熱量蛋白質 馬修優格蘋果百香優格飲' && a.title.length <= 20) &&
     !acts.some(a => /^改熱量 /.test(a.id) || /^改蛋白質 /.test(a.id));
@@ -195,12 +231,19 @@ for (const [cmd, spec] of cmdMap) {
     ctx.platformParseCalProInput_(tmpl).cal === 180;
   console.log(okTmpl ? '  ✅ 預填範本整則只有「熱量 180 蛋白質 6」，複製改數字可直接解析' : '  ❌ 範本異常 ' + tmpl);
   okTmpl ? passed++ : failed++;
-  // 原始碼流程斷言：刪除確認→確定刪除→回更新今日卡；範本整則訊息送出
-  const okFlow = src.includes("text.match(/^刪除確認\\s+(.+)$/)") &&
-    src.includes("'🗑️ 確定刪除'") && src.includes('platformDeleteMealRows_(todayLogs, isEn)') &&
+  // 原始碼流程斷言：管理中心、直接刪+復原、再記/最近、舊刪除確認相容
+  const dbSrc = fs.readFileSync(path.join(ROOT, 'gas', '02_Database.js'), 'utf8');
+  const lineSrc = fs.readFileSync(path.join(ROOT, 'gas', '07_Webhook.js'), 'utf8');
+  const okFlow = src.includes('platformManageMealRows_(todayLogs, isEn)') &&
+    src.includes('📋 管理紀錄\\n點一餐') && !src.includes('記錯了嗎？點下面那一餐就能刪除') &&
+    src.includes('deleteMealWithUndo_') && src.includes("stashUndoMeal_(userId, snap, todayStr_, 'delete')") &&
+    src.includes("text === '復原刪除'") && src.includes('repeatMeal_') &&
+    src.includes("text === '最近餐點'") && src.includes('getRecentDaysLogs(userId, 7, props, userGistId, userLang)') &&
+    src.includes("stashUndoMeal_(userId, mmTarget, todayStr_, 'edit')") &&
     src.includes('sendPlatformText(ctx, peTemplate, props)') &&
-    src.includes("pending_.type === 'calpro'");
-  console.log(okFlow ? '  ✅ 流程接線：今日跟刪除清單、點選先確認、刪後回今日卡、範本整則送出' : '  ❌ 流程接線缺失');
+    dbSrc.includes('function stashUndoMeal_') && dbSrc.includes('!meal._forceNew') &&
+    lineSrc.includes("payload.action === 'undoDelete'") && lineSrc.includes("payload.action === 'repeatMeal'");
+  console.log(okFlow ? '  ✅ 流程接線：管理中心、直接刪+復原、編輯復原、再記/最近、LINE 對等' : '  ❌ 流程接線缺失');
   okFlow ? passed++ : failed++;
   // wa.me CTA 預填（2026-12-15 Winnie：點選直接帶字，不要複製貼上）
   const prefill = ctx.platformWhatsAppPrefillUrl_('熱量 180 蛋白質 6', null);

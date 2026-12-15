@@ -708,6 +708,36 @@ function isOutsideEatingWindow(dateObj, startStr, endStr) {
 // 🍱 飲食紀錄 CRUD (Meal Logs)
 // ========================================================
 
+// ========================================================
+// ↩️ 一鍵復原快照（2026-12-15 UX 大檢視：刪除免二次確認，
+// 改用業界標準 snackbar 式「刪完可復原」；編輯也可復原）
+// 快照存 CacheService 10 分鐘，以資料帳號 ID 為鍵（跨平台綁定
+// 後同一主帳號在 LINE/WhatsApp/Messenger 都能復原同一筆）。
+// kind: 'delete'（還原被刪餐點）/ 'edit'（還原修改前數值）
+// ========================================================
+function stashUndoMeal_(userId, meal, dateStr, kind) {
+  if (!userId || !meal) return false;
+  try {
+    CacheService.getScriptCache().put(
+      'UNDO_MEAL_' + userId,
+      JSON.stringify({ kind: kind || 'delete', date: dateStr || meal.date || getTodayDateString(), meal: meal, at: Date.now() }),
+      600);
+    return true;
+  } catch (e) { console.warn('⚠️ [復原] 快照寫入失敗:', e); return false; }
+}
+function peekUndoMeal_(userId) {
+  if (!userId) return null;
+  try {
+    var raw = CacheService.getScriptCache().get('UNDO_MEAL_' + userId);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+function popUndoMeal_(userId) {
+  var snap = peekUndoMeal_(userId);
+  if (snap) { try { CacheService.getScriptCache().remove('UNDO_MEAL_' + userId); } catch (e) {} }
+  return snap;
+}
+
 function saveMealLog(userId, meal, userGistId, pat, props) {
   if (!props) props = PropertiesService.getScriptProperties();
 
@@ -771,7 +801,7 @@ function saveMealLogInternal_(userId, meal, userGistId, pat, props, opts) {
     // 🛡️ 近重複去重：同名餐點 10 分鐘內、熱量差 ≤15% 視為重複記錄
     // （如 2026-12-14 00:16 牛排飯 680 卡與 00:25 牛排飯 650 卡），
     // 更新既有筆而非新增第二筆；間隔更久或熱量差異大則正常新增。
-    if (existingIdx === -1 && meal.dish_name && !isWaterDish_(meal.dish_name)) {
+    if (existingIdx === -1 && !meal._forceNew && meal.dish_name && !isWaterDish_(meal.dish_name)) {
       const normDish = function (n) {
         return String(n || '').replace(/^[0-9]+(?:\.[0-9]+)?(?:倍的|x\s*)/i, '')
           .replace(/\s*\(.*倍.*份量\)/g, '').replace(/\s+/g, '').trim().toLowerCase();
@@ -795,6 +825,7 @@ function saveMealLogInternal_(userId, meal, userGistId, pat, props, opts) {
       if (isRecentWater !== -1) existingIdx = isRecentWater;
     }
 
+    delete meal._forceNew; // 內部旗標不入庫
     if (existingIdx !== -1) {
       logs[existingIdx] = { ...logs[existingIdx], ...meal };
     } else {

@@ -344,8 +344,8 @@ renderAndCheck('通用卡（無 lines）', ctx.platformGenericCardSpec_('🌐 La
   const okRetry = src.includes('attempt < 2') && src.includes('wa-media-upload');
   console.log(okRetry ? '  ✅ WhatsApp 媒體上傳 5xx 重試一次' : '  ❌ 媒體上傳無重試');
   okRetry ? passed++ : failed++;
-  const okDel = src.includes('刪除餐點清單') && src.includes('刪除指定 ') && src.includes('delRemainSame');
-  console.log(okDel ? '  ✅ WhatsApp 可刪除指定餐點、刪除回覆驗證結果' : '  ❌ 刪除指定餐點流程缺失');
+  const okDel = src.includes('管理餐點 ') && src.includes('刪除指定 ') && src.includes('deleteMealWithUndo_') && src.includes('delSameCount');
+  console.log(okDel ? '  ✅ WhatsApp 管理中心可刪除指定餐點、刪後可復原' : '  ❌ 管理中心刪除流程缺失');
   okDel ? passed++ : failed++;
   const db = fs.readFileSync(path.join(ROOT, 'gas', '02_Database.js'), 'utf8');
   const okDedup = db.includes('近重複去重') && db.includes('10 * 60 * 1000');

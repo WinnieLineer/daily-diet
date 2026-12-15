@@ -3337,14 +3337,57 @@ function doPost(e) {
           continue;
         }
 
-        // 🗑️ 刪除單筆餐點
+        // 🔁 再記一次（同份量同營養一鍵再記）
+        if (payload.action === 'repeatMeal') {
+          const todayLogsR = getTodayLogs(userId, getTodayDateString(), props, userGistId);
+          const srcMeal = (todayLogsR || []).filter(l => String(l.id || l.timestamp || '') === String(payload.id))[0] ||
+            (todayLogsR || [])[(todayLogsR || []).length - 1];
+          if (!srcMeal) {
+            replyTextMessage(replyToken, isEn ? '🔁 No meal to repeat today.' : '🔁 今天還沒有餐點可再記。', CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
+          }
+          const tsR = Date.now();
+          const repeatMeal = { ...srcMeal, id: tsR, timestamp: tsR, date: getTodayDateString(),
+            time: Utilities.formatDate(new Date(tsR), 'Asia/Taipei', 'HH:mm'),
+            comment: isEn ? '🔁 Logged again' : '🔁 再記一次', _forceNew: true };
+          saveMealLog(userId, repeatMeal, userGistId, GITHUB_PAT, props);
+          recordSystemLog('再記一次', userId, repeatMeal.dish_name, '', '回傳總結卡片：已再記一次');
+          const summaryFlexR = generateDailySummaryFlex(userId, repeatMeal, LIFF_ID, userGistId, props);
+          attachMealMultiplierQuickReply(summaryFlexR, repeatMeal, userId, props);
+          replyFlexMessage(replyToken, summaryFlexR, CHANNEL_ACCESS_TOKEN, userId, props);
+          continue;
+        }
+
+        // ↩️ 復原刪除 / 復原修改（10 分鐘內一鍵還原）
+        if (payload.action === 'undoDelete') {
+          const snap = (typeof popUndoMeal_ === 'function') ? popUndoMeal_(userId) : null;
+          if (!snap || !snap.meal) {
+            replyTextMessage(replyToken, isEn ? '↩️ Undo window (10 min) has passed.' : '↩️ 復原時限（10 分鐘）已過。', CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
+          }
+          if (snap.kind === 'edit') {
+            updateOrSaveMealLog(userId, { ...snap.meal }, userGistId, GITHUB_PAT, props);
+          } else {
+            saveMealLog(userId, { ...snap.meal, date: snap.date || getTodayDateString() }, userGistId, GITHUB_PAT, props);
+          }
+          recordSystemLog('復原刪除', userId, snap.meal.dish_name || '', '', '回傳總結卡片：已復原');
+          const summaryFlexU = generateDailySummaryFlex(userId, null, LIFF_ID, userGistId, props);
+          replyFlexMessage(replyToken, summaryFlexU, CHANNEL_ACCESS_TOKEN, userId, props);
+          continue;
+        }
+
+        // 🗑️ 刪除單筆餐點（直接刪 + 可復原，免二次確認）
         if (payload.action === 'deleteMeal') {
           const targetDate = payload.date || null;
           console.log(`🗑️ [刪除單筆餐點] 日期: ${targetDate || '今日'} 標識: ${payload.id || payload.index}`);
           const deletedMeal = deleteMealLog(userId, payload.id || payload.index, userGistId, GITHUB_PAT, props, targetDate);
           const mealName = (deletedMeal && deletedMeal.dish_name) ? deletedMeal.dish_name : (payload.id || payload.index);
-          recordSystemLog('刪除餐點', userId, `餐點: ${mealName} (${targetDate || '今日'})`, '', `回傳總結卡片：已刪除指定紀錄 (${mealName})`);
+          if (deletedMeal && deletedMeal.dish_name && typeof stashUndoMeal_ === 'function') {
+            stashUndoMeal_(userId, deletedMeal, targetDate || getTodayDateString(), 'delete');
+          }
+          recordSystemLog('刪除餐點', userId, `餐點: ${mealName} (${targetDate || '今日'})`, '', `回傳總結卡片：已刪除指定紀錄 (${mealName})，可復原`);
           const summaryFlex = generateDailySummaryFlex(userId, null, LIFF_ID, userGistId, props, targetDate);
+          summaryFlex.quickReply = undoDeleteQuickReply_(isEn);
           replyFlexMessage(replyToken, summaryFlex, CHANNEL_ACCESS_TOKEN, userId, props);
           continue;
         }
@@ -3435,12 +3478,15 @@ function doPost(e) {
         // 🗑️ 撤回這筆紀錄
         if (payload.action === 'cancel') {
           if (payload.id || payload.name) {
-            deleteMealLog(userId, payload.id || payload.name, userGistId, GITHUB_PAT, props);
+            const cancelledMeal = deleteMealLog(userId, payload.id || payload.name, userGistId, GITHUB_PAT, props);
+            if (cancelledMeal && cancelledMeal.dish_name && typeof stashUndoMeal_ === 'function') {
+              stashUndoMeal_(userId, cancelledMeal, getTodayDateString(), 'delete');
+            }
             const cancelMsg = isEn
-              ? "👌 Successfully cancelled and removed this meal record. Feel free to send new photos or text anytime! 🐼"
-              : "👌 已成功為您撤回並刪除此筆餐點紀錄。您可以隨時再傳送照片或文字！🐼";
+              ? "👌 Removed this meal record. Deleted by mistake? Tap Undo below (within 10 min) 🐼"
+              : "👌 已刪除此筆餐點紀錄。刪錯了？點下方「復原刪除」（10 分鐘內有效）🐼";
             recordSystemLog('撤回紀錄', userId, payload.name || payload.id, '', `回傳訊息：${cancelMsg}`);
-            replyTextMessage(replyToken, cancelMsg, CHANNEL_ACCESS_TOKEN, userId, props);
+            replyTextMessage(replyToken, cancelMsg, CHANNEL_ACCESS_TOKEN, userId, props, undoDeleteQuickReply_(isEn));
           } else {
             const cancelMsg = isEn ? "👌 Cancelled. You can send photos or messages anytime! 🐼" : "👌 已取消此操作。您可以隨時再傳送照片或文字！🐼";
             recordSystemLog('撤回紀錄', userId, '取消操作', '', `回傳訊息：${cancelMsg}`);
@@ -4465,13 +4511,53 @@ function doPost(e) {
             continue;
           }
 
-          // 🗑️ 刪除最後一筆 / 刪除指定餐點
-          if (userText === '刪除最後一筆' || userText === '刪除上一筆' || userText === '刪除最後' || userText === '復原' || userText === '撤銷' || userText === '刪除' || userText.toLowerCase() === 'undo' || userText.toLowerCase() === 'delete last') {
+          // ↩️ 復原刪除 / 復原（真復原，不再誤刪最後一筆）
+          if (userText === '復原刪除' || userText === '復原修改' || userText === '復原' || userText === '撤銷' || userText.toLowerCase() === 'undo') {
+            const snap = (typeof popUndoMeal_ === 'function') ? popUndoMeal_(userId) : null;
+            if (!snap || !snap.meal) {
+              replyTextMessage(replyToken, isEn
+                ? '↩️ Nothing to undo in the last 10 min. Send 刪除最後一筆 to delete the last meal.'
+                : '↩️ 最近 10 分鐘沒有可復原的刪除或修改。要刪最後一筆請傳「刪除最後一筆」。',
+                CHANNEL_ACCESS_TOKEN, userId, props);
+              continue;
+            }
+            if (snap.kind === 'edit') updateOrSaveMealLog(userId, { ...snap.meal }, userGistId, GITHUB_PAT, props);
+            else saveMealLog(userId, { ...snap.meal, date: snap.date || getTodayDateString() }, userGistId, GITHUB_PAT, props);
+            const summaryFlexU = generateDailySummaryFlex(userId, null, LIFF_ID, userGistId, props);
+            replyFlexMessage(replyToken, summaryFlexU, CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
+          }
+
+          // 🔁 再記上一餐
+          if (userText === '再記上一餐' || userText === '再記一次') {
+            const todayLogsR = getTodayLogs(userId, getTodayDateString(), props, userGistId);
+            const srcMeal = (todayLogsR || [])[(todayLogsR || []).length - 1];
+            if (!srcMeal) {
+              replyTextMessage(replyToken, isEn ? '🔁 No meal to repeat today.' : '🔁 今天還沒有餐點可再記。', CHANNEL_ACCESS_TOKEN, userId, props);
+              continue;
+            }
+            const tsR = Date.now();
+            const repeatMeal = { ...srcMeal, id: tsR, timestamp: tsR, date: getTodayDateString(),
+              time: Utilities.formatDate(new Date(tsR), 'Asia/Taipei', 'HH:mm'),
+              comment: isEn ? '🔁 Logged again' : '🔁 再記一次', _forceNew: true };
+            saveMealLog(userId, repeatMeal, userGistId, GITHUB_PAT, props);
+            const summaryFlexR = generateDailySummaryFlex(userId, repeatMeal, LIFF_ID, userGistId, props);
+            attachMealMultiplierQuickReply(summaryFlexR, repeatMeal, userId, props);
+            replyFlexMessage(replyToken, summaryFlexR, CHANNEL_ACCESS_TOKEN, userId, props);
+            continue;
+          }
+
+          // 🗑️ 刪除最後一筆（直接刪 + 可復原）
+          if (userText === '刪除最後一筆' || userText === '刪除上一筆' || userText === '刪除最後' || userText === '刪除' || userText.toLowerCase() === 'delete last') {
             const deleted = deleteMealLog(userId, 'last', userGistId, GITHUB_PAT, props);
             const noLogMsg = isEn ? "🐼 No meal logs recorded today to delete!" : "🐼 今天目前沒有任何飲食紀錄可以刪除喔！";
-            recordSystemLog('文字刪除', userId, userText, '', deleted ? '回傳今日總結卡片 (已刪除最後一筆紀錄)' : `回傳提示：${noLogMsg}`);
+            if (deleted && deleted.dish_name && typeof stashUndoMeal_ === 'function') {
+              stashUndoMeal_(userId, deleted, getTodayDateString(), 'delete');
+            }
+            recordSystemLog('文字刪除', userId, userText, '', deleted ? '回傳今日總結卡片 (已刪除最後一筆，可復原)' : `回傳提示：${noLogMsg}`);
             if (deleted) {
               const summaryFlex = generateDailySummaryFlex(userId, null, LIFF_ID, userGistId, props);
+              summaryFlex.quickReply = undoDeleteQuickReply_(isEn);
               replyFlexMessage(replyToken, summaryFlex, CHANNEL_ACCESS_TOKEN, userId, props);
             } else {
               replyTextMessage(replyToken, noLogMsg, CHANNEL_ACCESS_TOKEN, userId, props);
@@ -4483,10 +4569,14 @@ function doPost(e) {
             const targetName = userText.replace(/^(?:刪除|移除|delete)\s*/i, '').trim();
             if (targetName) {
               const deleted = deleteMealLog(userId, targetName, userGistId, GITHUB_PAT, props);
+              if (deleted && deleted.dish_name && typeof stashUndoMeal_ === 'function') {
+                stashUndoMeal_(userId, deleted, getTodayDateString(), 'delete');
+              }
               const notFoundMsg = isEn ? `🐼 Cannot find any meal log named "${targetName}" today.` : `🐼 找不到今日名稱為「${targetName}」的餐點紀錄。`;
               recordSystemLog('文字刪除', userId, userText, `目標: ${targetName}`, deleted ? `回傳今日總結卡片 (已刪除「${targetName}」)` : `回傳提示：${notFoundMsg}`);
               if (deleted) {
                 const summaryFlex = generateDailySummaryFlex(userId, null, LIFF_ID, userGistId, props);
+                summaryFlex.quickReply = undoDeleteQuickReply_(isEn);
                 replyFlexMessage(replyToken, summaryFlex, CHANNEL_ACCESS_TOKEN, userId, props);
               } else {
                 replyTextMessage(replyToken, notFoundMsg, CHANNEL_ACCESS_TOKEN, userId, props);
