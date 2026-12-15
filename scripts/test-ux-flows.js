@@ -265,5 +265,30 @@ const recSpec = ctx.platformRecommendationCardSpec_({ options: [
   { dish_name: '香煎雞胸肉藜麥沙拉', calories: 420, protein: 38 },
   { dish_name: '味噌鮭魚定食', calories: 560, protein: 34 }] }, false);
 assert('建議卡 spec 帶插圖種類', recSpec.illustration === 'chicken');
+
+// ---------- 9. LINE 管理紀錄 Flex 不超 30KB（2026-12-15 截圖回歸）----------
+// 8 餐一頁曾達 44KB，LINE 拒絕後只剩 altText 文字、無按鈕可管理。
+ctx.getUserFavorites = () => [];
+ctx.getUserLanguage = () => 'zh';
+for (const n of [1, 4, 8, 16]) {
+  meals = Array.from({ length: n }, (_, i) =>
+    meal(1700000000000 + i, '12:0' + (i % 10),
+      '超級無敵豪華海陸雙拼起司瀑布牛肉丼飯加溫泉蛋與味噌湯套餐' + i, 750, 18,
+      { carbs: 80, fat: 30, water: 500 }));
+  ctx.getUserGoals = () => ({ calories: 1495, protein: 130, water: 2275, show_carbs_fat: true });
+  const pages = Math.ceil(n / 4);
+  for (let pg = 1; pg <= pages; pg++) {
+    const flex = ctx.generateManageMealsFlex('U123', '2026-12-15', 'liff', 'gist', props, 'zh', pg);
+    const bytes = Buffer.byteLength(JSON.stringify(flex.contents));
+    const json = JSON.stringify(flex);
+    assert(`LINE 管理卡 ${n}餐 p${pg}/${pages} bubble <30KB（${bytes}B）`, bytes < 30000);
+    assert(`LINE 管理卡 ${n}餐 p${pg} 含詳情/微調/再記/刪除/份量按鈕`,
+      ['mealInfo', 'fillEdit', 'repeatMeal', 'deleteMeal', 'setMultiplier'].every(a => json.includes(a)));
+  }
+}
+assert('LINE 文字指令含管理今日紀錄別名',
+  fs.readFileSync(path.join(GAS, '07_Webhook.js'), 'utf8').includes("userText === '管理今日紀錄'"));
+resetMeals();
+
 console.log(`\nUX 流程測試：${passed} 通過，${failed} 失敗`);
 process.exit(failed ? 1 : 0);

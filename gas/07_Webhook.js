@@ -4310,7 +4310,7 @@ function doPost(e) {
           }
 
           // 📋 管理今日紀錄
-          if (userText === '管理' || userText === '管理紀錄' || userText === '紀錄管理' || userText === '清單' || userText === '今日清單' || userText === '紀錄' || userText.toLowerCase() === 'manage') {
+          if (userText === '管理' || userText === '管理紀錄' || userText === '管理今日紀錄' || userText === '紀錄管理' || userText === '清單' || userText === '今日清單' || userText === '紀錄' || userText.toLowerCase() === 'manage' || userText.toLowerCase() === "manage today's logs") {
             recordSystemLog('管理清單', userId, userText, '', '回傳餐點管理面板卡片 (今日)');
             const mgmtFlex = generateManageMealsFlex(userId, getTodayDateString(), LIFF_ID, userGistId, props, userLang);
             replyFlexMessage(replyToken, mgmtFlex, CHANNEL_ACCESS_TOKEN, userId, props);

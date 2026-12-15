@@ -2999,8 +2999,9 @@ function generateManageMealsFlex(userId, targetDateStr, liffId, userGistId, prop
   const goals = getUserGoals(userId, props, userGistId);
   const showCarbsFat = !!goals.show_carbs_fat;
 
-  // 每頁最多 8 筆，單 Bubble 約 15-22 KB，遠低於 LINE 30 KB 上限
-  const PAGE_SIZE = 8;
+  // LINE bubble JSON 上限 30KB：8 餐實測 44KB 被 LINE 拒絕、只剩 altText 文字
+  // (2026-12-15 Winnie 截圖)。每頁 4 餐 + 精簡營養列，控制在 ~25KB 內。
+  const PAGE_SIZE = 4;
   const totalLogs = allLogs.length;
   const totalPages = Math.max(1, Math.ceil(totalLogs / PAGE_SIZE));
   const currentPage = Math.max(1, Math.min(parseInt(page, 10) || 1, totalPages));
@@ -3048,17 +3049,12 @@ function generateManageMealsFlex(userId, targetDateStr, liffId, userGistId, prop
         }
 
         var chipRow = [
-          { type: "box", layout: "horizontal", backgroundColor: "#FFF1F2", cornerRadius: "6px", paddingStart: "6px", paddingEnd: "6px", paddingTop: "2px", paddingBottom: "2px", contents: [{ type: "text", text: "\uD83D\uDD25 " + log.calories + " kcal", size: "xxs", color: "#E11D48", weight: "bold", wrap: true }] },
-          { type: "box", layout: "horizontal", backgroundColor: "#EFF6FF", cornerRadius: "6px", paddingStart: "6px", paddingEnd: "6px", paddingTop: "2px", paddingBottom: "2px", contents: [{ type: "text", text: "\uD83E\uDD69 " + log.protein + "g", size: "xxs", color: "#2563EB", weight: "bold", wrap: true }] },
-          { type: "box", layout: "horizontal", backgroundColor: "#ECFEFF", cornerRadius: "6px", paddingStart: "6px", paddingEnd: "6px", paddingTop: "2px", paddingBottom: "2px", contents: [{ type: "text", text: "\uD83D\uDCA7 " + (log.water || 0) + "ml", size: "xxs", color: "#0891B2", weight: "bold", wrap: true }] }
+          { type: "text", text: "\uD83D\uDD25 " + log.calories + " kcal \u00B7 \uD83E\uDD69 " + log.protein + "g \u00B7 \uD83D\uDCA7 " + (log.water || 0) + "ml", size: "xxs", color: "#52525B", weight: "bold", wrap: true }
         ];
 
         var extraChips = [];
         if (showCarbsFat && (Number(log.carbs) > 0 || Number(log.fat) > 0)) {
-          var row2 = [];
-          if (Number(log.carbs) > 0) row2.push({ type: "box", layout: "horizontal", backgroundColor: "#FFF7ED", cornerRadius: "6px", paddingStart: "6px", paddingEnd: "6px", paddingTop: "2px", paddingBottom: "2px", contents: [{ type: "text", text: "\uD83C\uDF5E " + log.carbs + "g", size: "xxs", color: "#C2410C", weight: "bold", wrap: true }] });
-          if (Number(log.fat) > 0) row2.push({ type: "box", layout: "horizontal", backgroundColor: "#F0FDF4", cornerRadius: "6px", paddingStart: "6px", paddingEnd: "6px", paddingTop: "2px", paddingBottom: "2px", contents: [{ type: "text", text: "\uD83E\uDD51 " + log.fat + "g", size: "xxs", color: "#166534", weight: "bold", wrap: true }] });
-          if (row2.length > 0) extraChips.push({ type: "box", layout: "horizontal", spacing: "xs", contents: row2 });
+          extraChips.push({ type: "text", text: "\uD83C\uDF5E " + (log.carbs || 0) + "g \u00B7 \uD83E\uDD51 " + (log.fat || 0) + "g", size: "xxs", color: "#A16207", wrap: true });
         }
 
         var actionBtns = [];
@@ -3074,11 +3070,13 @@ function generateManageMealsFlex(userId, targetDateStr, liffId, userGistId, prop
             displayText: isEn ? ("🔍 Detail: " + cleanDishName) : ("🔍 查看【" + cleanDishName + "】詳情")
           }
         }));
-        if (!isFav) {
-          actionBtns.push(createNeoFlexButton({ label: isEn ? "\u2B50 Fav" : "\u2B50 \u5E38\u7528", variant: "yellowLight", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\u2B50 Fav" : "\u2B50 \u5E38\u7528", data: JSON.stringify({ action: 'saveFavorite', name: cleanDishName, cal: Number(log.calories) || 0, pro: Number(log.protein) || 0, wat: Number(log.water) || 0 }), displayText: isEn ? ("\u2B50 Favorite: " + cleanDishName) : ("\u2B50 \u5B58\u70BA\u5E38\u7528\uFF1A" + cleanDishName) } }));
-        }
+        actionBtns.push(createNeoFlexButton({ label: isEn ? "\uD83D\uDD01 Again" : "\uD83D\uDD01 \u518D\u8A18", variant: "yellowLight", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\uD83D\uDD01 Again" : "\uD83D\uDD01 \u518D\u8A18\u4E00\u6B21", data: JSON.stringify({ action: 'repeatMeal', id: log.id }), displayText: isEn ? ("\uD83D\uDD01 Log again: " + cleanDishName) : ("\uD83D\uDD01 \u518D\u8A18\u4E00\u6B21\uFF1A" + cleanDishName) } }));
         actionBtns.push(createNeoFlexButton({ label: isEn ? "\u270F\uFE0F Edit" : "\u270F\uFE0F \u5FAE\u8ABF", variant: "white", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\u270F\uFE0F Edit" : "\u270F\uFE0F \u5FAE\u8ABF", data: JSON.stringify({ action: 'fillEdit', id: log.id }), inputOption: "openKeyboard", fillInText: isEn ? ("Change " + dishName + " " + log.calories + "cal " + (log.protein || 0) + "pro " + (log.water || 0) + "water") : ("\u6539 " + dishName + " " + log.calories + "\u5361 " + (log.protein || 0) + "\u86CB " + (log.water || 0) + "\u6C34") } }));
         actionBtns.push(createNeoFlexButton({ label: isEn ? "\uD83D\uDDD1\uFE0F Del" : "\uD83D\uDDD1\uFE0F \u522A\u9664", variant: "danger", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\uD83D\uDDD1\uFE0F Delete" : "\uD83D\uDDD1\uFE0F \u522A\u9664", data: JSON.stringify({ action: 'deleteMeal', id: log.id, index: globalIdx, date: todayStr }), displayText: isEn ? ("\uD83D\uDDD1\uFE0F Delete meal: " + dishName) : ("\uD83D\uDDD1\uFE0F \u522A\u9664\u9910\u9ede\uFF1A" + dishName) } }));
+
+        var portionBtns = [0.5, 1, 1.5, 2].map(function(m) {
+          return { type: "button", style: "secondary", height: "sm", flex: 1, action: { type: "postback", label: (isEn ? "Portion " : "\u4EFD\u91CF ") + m + "x", data: JSON.stringify({ action: 'setMultiplier', id: log.id, m: m, baseName: cleanDishName.slice(0, 25) }), displayText: isEn ? ("Adjust portion to " + m + "x") : ("\u8ABF\u6574\u4EFD\u91CF\u70BA " + m + " \u500D") } };
+        });
 
         mealBoxes.push({
           type: "box", layout: "vertical",
@@ -3092,7 +3090,8 @@ function generateManageMealsFlex(userId, targetDateStr, liffId, userGistId, prop
             ]},
             { type: "box", layout: "horizontal", spacing: "xs", contents: chipRow }
           ].concat(extraChips).concat([
-            { type: "box", layout: "horizontal", spacing: "xs", margin: "xs", contents: actionBtns }
+            { type: "box", layout: "horizontal", spacing: "xs", margin: "xs", contents: actionBtns },
+            { type: "box", layout: "horizontal", spacing: "xs", contents: portionBtns }
           ])
         });
       });
