@@ -1082,11 +1082,11 @@ return out.replace(/\s+$/, '') + '…';
 }
 
 /** 估算文字在 widthPx 寬、font pt 下會佔幾列（含明確換行）。 */
-function platformCardWrapLines_(s, widthPx, font) {
+function platformCardWrapLines_(s, widthPx, font, safety) {
 var parts = String(s == null ? '' : s).split('\n');
 var total = 0;
 for (var i = 0; i < parts.length; i++) {
-total += Math.max(1, Math.ceil(platformCardTextUnits_(parts[i]) * font * 1.12 / widthPx)); // 1.12 安全係數：Slides 實際字寬比估算寬，防換行重疊
+total += Math.max(1, Math.ceil(platformCardTextUnits_(parts[i]) * font * (safety || 1.12) / widthPx)); // 預設 1.12 安全係數；餐列傳 1.03（CJK=1em 實測）
 }
 return total;
 }
@@ -1439,7 +1439,7 @@ while (heroFont > 36 && heroUnits * heroFont * 1.12 > 608 * 3) heroFont -= 4;
 if (!spec.fullLines && heroUnits * heroFont * 1.12 > 608 && heroFont > 48) heroFont = 48;
 heroText = spec.fullLines ? String(spec.hero) : platformCardFitText_(spec.hero, 608 / heroFont * 3);
 var heroLines = Math.min(3, platformCardWrapLines_(heroText, 608, heroFont));
-heroH = Math.ceil(heroLines * heroFont * 1.34);
+heroH = Math.ceil(heroLines * heroFont * 1.4);
 }
 var subFont = (spec.heroSubFont || 20) + 4;
 var subText = '';
@@ -1470,16 +1470,17 @@ var blockCount = (illusH ? 1 : 0) + (heroH ? 1 : 0) + (pillH ? 1 : 0) + (bars.le
 var minGap = 10;
 var lineFont = spec.lineFont ? spec.lineFont + 3 : (sparse ? 30 : 26);
 if (spec.fullLines && !spec.lineFont) lineFont = 27;
+if (bars.length) lineFont = Math.min(lineFont, 24); // 有進度條的卡餐列上限24，27會換行被切（2026-12-15 Winnie抓樣本）
 if (lines.length >= 6) lineFont = Math.min(lineFont, 25);
 var shown = [];
 var linesH = 0;
 var chipGap = 12;
 function layoutLines_(f) {
-var rowH = Math.round(f * 1.36);
+var rowH = Math.round(f * 1.42);
 var out = [];
 var total = 0;
 for (var i = 0; i < lines.length; i++) {
-var rows = Math.min(3, platformCardWrapLines_(lines[i], 720, f)); // 實際文字寬 536；720 依截圖實測字寬抵銷 1.12 安全係數的雙重保守（2026-12-15 截圖：單行餐列被估成 2 行，列高死空間）
+var rows = Math.min(3, platformCardWrapLines_(lines[i], 536, f, 1.03)); // 用實際文字盒寬536估行，換行就給足列高（2026-12-15 Winnie：720估寬誤判單行、蛋白質換行被切）
 // 多行列上下內距隨行數增加（2026-12-15 截圖：三行評論末行貼黃框底邊被裁）。
 // Slides 文字盒有內縮、字形實際高度大於行高估算，末行下方需額外安全距；
 // 單行列維持原 13/13，今日餐列高度不變。
@@ -1556,7 +1557,7 @@ var dotColors = ['#F59E0B', '#3B82F6', '#EC4899', '#06B6D4', '#22C55E', '#EF4444
 var dotCy = y + shown[j].padTop + Math.round(lineFont * 0.75); // 圓點對齊首行文字光學中心（含文字盒內縮）
 cardPanel_(slide, X(76), Y(dotCy - 9), X(18), Y(18), X(9), '#000000');
 cardPanel_(slide, X(79), Y(dotCy - 6), X(12), Y(12), X(6), dotColors[j % dotColors.length]);
-cardText_(slide, shown[j].text, X(106), Y(y + shown[j].padTop), X(536), Y(shown[j].rows * Math.round(lineFont * 1.36)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
+cardText_(slide, shown[j].text, X(106), Y(y + shown[j].padTop), X(536), Y(shown[j].rows * Math.round(lineFont * 1.42)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
 y += shown[j].chipH + chipGap;
 }
 y += gap - chipGap;
@@ -1605,7 +1606,7 @@ var heroUnits = platformCardTextUnits_(spec.hero);
 while (heroFont > 30 && heroUnits * heroFont * 1.12 > heroW * 2) heroFont -= 4;
 if (!spec.fullLines && heroUnits * heroFont * 1.12 > heroW && heroFont > 36) heroFont = 36;
 heroText = spec.fullLines ? String(spec.hero) : platformCardFitText_(spec.hero, heroW / heroFont * 2);
-heroH = Math.ceil(Math.min(2, platformCardWrapLines_(heroText, heroW, heroFont)) * heroFont * 1.25);
+heroH = Math.ceil(Math.min(2, platformCardWrapLines_(heroText, heroW, heroFont)) * heroFont * 1.34);
 }
 var subFont = spec.heroSubFont || 18;
 var subText = spec.heroSub ? String(spec.heroSub) : '';
@@ -1933,7 +1934,7 @@ var dateStr = getTodayDateString();
 var remain = targets.cal - totals.cal;
 var lines = (todayLogs || []).slice(0, 3).map(function (l) {
 return (l.time || '') + ' ' + String(l.dish_name || '') +
-' ' + (Number(l.calories) || 0) + (isEn ? 'kcal·protein ' : '大卡·蛋白質') + (Number(l.protein) || 0) + 'g';
+' ' + (Number(l.calories) || 0) + (isEn ? 'kcal·' : '大卡·') + (Number(l.protein) || 0) + (isEn ? 'g protein' : 'g蛋白'); // 精簡餐列讓單行放得下，不換行切字
 });
 if ((todayLogs || []).length > 3) {
 lines.push(isEn ? 'and ' + (todayLogs.length - 3) + ' more meals — send 管理' : '…還有 ' + (todayLogs.length - 3) + ' 餐，傳「管理」看全部');

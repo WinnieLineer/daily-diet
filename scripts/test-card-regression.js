@@ -75,8 +75,8 @@ function check(name, spec, portrait) {
     if (a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H) problems.push(`文字出界 "${a.text.slice(0, 18)}"`);
     // 估高：列數 × 字級 × 1.44 不得超過盒高 + 6 容差（裁切防線）
     if (a.size) {
-      const rows = ctx.platformCardWrapLines_(a.text, a.w * 1.34, a.size); // 與版面估行同基準（實際字寬證據）
-      if (rows * a.size * 1.38 > a.h + 10 && a.h > 30) problems.push(`文字可能裁切 "${a.text.slice(0, 18)}" rows=${rows} size=${a.size} boxH=${Math.round(a.h)}`);
+      const rows = ctx.platformCardWrapLines_(a.text, a.w, a.size, 1.03); // 實際盒寬估行，禁止用放大寬度掩蓋換行裁切
+      if ((rows >= 2 ? rows * a.size * 1.34 : a.size * 1.3) > a.h + 2 && a.h > 30) problems.push(`文字可能裁切 "${a.text.slice(0, 18)}" rows=${rows} size=${a.size} boxH=${Math.round(a.h)}`);
     }
     for (let j = i + 1; j < boxes.length; j++) {
       const b = boxes[j];
@@ -162,11 +162,11 @@ for (const [name, spec] of cases) { check(name + ' 直式', spec, true); check(n
   const spec = cases.find(c => c[0] === '今日8餐(截圖原案)')[1];
   boxes = []; shapes = [];
   ctx.platformDrawCardPortrait_(slideStub, spec, 720, 900);
-  const mealBoxes = boxes.filter(b => /大卡·蛋白質|還有/.test(b.text));
+  const mealBoxes = boxes.filter(b => /大卡·\d+g蛋白|還有/.test(b.text));
   const lastBottom = Math.max(...mealBoxes.map(b => b.y + b.h));
   const okLayout = mealBoxes.length === 4 && lastBottom <= 838 &&
-    mealBoxes.every(b => b.size >= 24 && b.h <= 42);
-  console.log(okLayout ? '  ✅ 今日8餐排版：末列離卡底有距、單行列高緊湊、字級>=24'
+    mealBoxes.every(b => b.size >= 22 && b.h >= ctx.platformCardWrapLines_(b.text, b.w, b.size, 1.03) * b.size * 1.42 - 2);
+  console.log(okLayout ? '  ✅ 今日8餐排版：末列離卡底有距、列高>=換行行數、字級>=22'
     : '  ❌ 今日8餐排版異常 ' + JSON.stringify(mealBoxes.map(b => [b.text.slice(0,12), Math.round(b.y), Math.round(b.h), b.size])));
   okLayout ? passed++ : failed++;
 }
