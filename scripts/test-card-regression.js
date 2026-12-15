@@ -51,7 +51,7 @@ for (const fn of ['platformCardTruncate_', 'platformCardSentenceTruncate_', 'pla
   'cardTitleFont_', 'cardText_', 'cardBarFull_', 'platformDrawCardPortrait_', 'platformDrawCardLandscape_',
   'platformDailyCardSpec_', 'platformMealCardSpec_', 'platformGenericCardSpec_', 'platformRecommendationCardSpec_',
   'platformCleanBaseName_', 'platformPortionActions_', 'platformParseCalProInput_', 'platformEditCalProTemplate_',
-  'platformDeleteMealRows_',
+  'platformDeleteMealRows_', 'platformWhatsAppPrefillUrl_', 'platformWhatsAppCtaPayload_',
   'adminPlatformCountsText_', 'adminMonitorLines_', 'adminMonitorCardLines_', 'adminMonitorDetailText_', 'adminMonitorCardSpec_'])
   vm.runInContext(extractFunction(fn), ctx);
 
@@ -202,6 +202,29 @@ for (const [cmd, spec] of cmdMap) {
     src.includes("pending_.type === 'calpro'");
   console.log(okFlow ? '  ✅ 流程接線：今日跟刪除清單、點選先確認、刪後回今日卡、範本整則送出' : '  ❌ 流程接線缺失');
   okFlow ? passed++ : failed++;
+  // wa.me CTA 預填（2026-12-15 Winnie：點選直接帶字，不要複製貼上）
+  const prefill = ctx.platformWhatsAppPrefillUrl_('熱量 180 蛋白質 6', null);
+  const okPrefill = prefill === 'https://wa.me/886906182355?text=' + encodeURIComponent('熱量 180 蛋白質 6') &&
+    decodeURIComponent(prefill.split('?text=')[1]) === '熱量 180 蛋白質 6' &&
+    ctx.platformParseCalProInput_(decodeURIComponent(prefill.split('?text=')[1])).pro === 6;
+  console.log(okPrefill ? '  ✅ wa.me 預填連結：text 正確編碼、解碼後可直接解析更新' : '  ❌ 預填連結異常 ' + prefill);
+  okPrefill ? passed++ : failed++;
+  const cta = ctx.platformWhatsAppCtaPayload_('886900000000', '點按鈕帶入', '✏️ 帶入目前數值', prefill);
+  const okCta = cta.type === 'interactive' && cta.interactive.type === 'cta_url' &&
+    cta.interactive.action.name === 'cta_url' &&
+    cta.interactive.action.parameters.url === prefill &&
+    cta.interactive.action.parameters.display_text.length <= 20 &&
+    cta.interactive.body.text.length <= 1024 && cta.to === '886900000000';
+  console.log(okCta ? '  ✅ cta_url payload 形狀正確（interactive/cta_url、display_text 與 body 在 Meta 上限內）' : '  ❌ cta payload 異常');
+  okCta ? passed++ : failed++;
+  const okEn = ctx.platformParseCalProInput_('kcal 180 protein 6').cal === 180;
+  console.log(okEn ? '  ✅ 英文預填範本 kcal/protein 可解析' : '  ❌ 英文範本解析異常');
+  okEn ? passed++ : failed++;
+  const okCtaFlow = src.includes('sendWhatsAppCtaUrl_(ctx,') &&
+    src.includes('platformWhatsAppPrefillUrl_(peTemplate, props)') &&
+    src.includes('sendPlatformText(ctx, peTemplate, props)');
+  console.log(okCtaFlow ? '  ✅ 流程接線：改熱量蛋白質送 CTA 預填按鈕、範本訊息保留備援' : '  ❌ CTA 流程接線缺失');
+  okCtaFlow ? passed++ : failed++;
 }
 console.log(`\n全卡種回歸測試：${passed} 通過，${failed} 失敗（${cases.length} 種卡 × 直/橫式 + 內容斷言）`);
 process.exit(failed ? 1 : 0);

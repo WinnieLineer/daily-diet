@@ -620,7 +620,7 @@ return actions;
 */
 function platformParseCalProInput_(text) {
 var t = String(text || '').trim();
-var labelled = t.match(/熱量\s*(\d+(?:\.\d+)?)[\s,，、]*蛋白質\s*(\d+(?:\.\d+)?)/);
+var labelled = t.match(/(?:熱量|kcal)\s*(\d+(?:\.\d+)?)[\s,，、]*(?:蛋白質|protein)\s*(\d+(?:\.\d+)?)/i);
 if (labelled) return { cal: Number(labelled[1]), pro: Number(labelled[2]) };
 var pair = t.match(/^(\d+(?:\.\d+)?)\s*(?:kcal|cal|大卡|卡)?[\s,，、]+(\d+(?:\.\d+)?)\s*(?:g|克)?$/i);
 if (pair) return { cal: Number(pair[1]), pro: Number(pair[2]) };
@@ -632,6 +632,50 @@ function platformEditCalProTemplate_(meal, isEn) {
 var cal = Math.round(Number(meal && meal.calories) || 0);
 var pro = Number(meal && meal.protein) || 0;
 return isEn ? ('kcal ' + cal + ' protein ' + pro) : ('熱量 ' + cal + ' 蛋白質 ' + pro);
+}
+
+/**
+* WhatsApp 預填深連結（2026-12-15 Winnie：點選項要直接帶好文字，
+* 不要複製貼上）。wa.me click-to-chat 的 text 參數會把文字預填進
+* 輸入框，用戶只改數字再送出。號碼可用 Script Property
+* WHATSAPP_DISPLAY_NUMBER 覆寫，預設公開的 Daily Diet 號碼
+* （與 06_FlexMessages / 前端綁定連結同一支）。
+*/
+function platformWhatsAppPrefillUrl_(template, props) {
+var num = '';
+try { num = props ? String(props.getProperty('WHATSAPP_DISPLAY_NUMBER') || '') : ''; } catch (e) {}
+num = num.replace(/[^0-9]/g, '') || '886906182355';
+return 'https://wa.me/' + num + '?text=' + encodeURIComponent(String(template || ''));
+}
+
+/** WhatsApp interactive cta_url payload（純函式，方便回歸測試）。 */
+function platformWhatsAppCtaPayload_(phone, bodyText, label, url) {
+return {
+messaging_product: 'whatsapp',
+recipient_type: 'individual',
+to: String(phone || '').replace(/[^0-9]/g, ''),
+type: 'interactive',
+interactive: {
+type: 'cta_url',
+body: { text: String(bodyText || '').slice(0, 1024) },
+action: { name: 'cta_url', parameters: { display_text: String(label || '').slice(0, 20), url: url } }
+}
+};
+}
+
+/** 送 WhatsApp cta_url 按鈕（點開 URL；wa.me 連結會預填輸入框）。 */
+function sendWhatsAppCtaUrl_(ctx, bodyText, label, url, props) {
+if (!props) props = PropertiesService.getScriptProperties();
+var token = (ctx.tokens && ctx.tokens.whatsapp) || props.getProperty('WHATSAPP_TOKEN') || '';
+var phoneNumberId = (ctx.tokens && ctx.tokens.whatsappPhoneId) || props.getProperty('WHATSAPP_PHONE_NUMBER_ID') || '';
+var phone = String(ctx.userId || '').replace(/^WA:/, '').replace(/[^0-9]/g, '');
+if (!token || !phoneNumberId || !phone) return { success: false, error: 'WhatsApp 未設定' };
+return platformGraphPost_(
+PLATFORM_GRAPH_BASE_URL + '/' + encodeURIComponent(phoneNumberId) + '/messages',
+token,
+platformWhatsAppCtaPayload_(phone, bodyText, label, url),
+{ userId: ctx.userId, platform: 'whatsapp', label: 'CTA按鈕', props: props }
+);
 }
 
 /**
@@ -1900,7 +1944,7 @@ title: a.title,
 section: isEn ? 'Adjust portion' : '調整份量',
 description: a.mult === null
 ? (String(a.id).indexOf('改熱量蛋白質') === 0
-? (isEn ? 'Tap, then reply two numbers' : '點選後回兩個數字')
+? (isEn ? 'Tap, values pre-filled' : '點選後帶入數值改數字')
 : (isEn ? 'Tap, then type a number' : '點選後輸入數字'))
 : (Math.round(baseCal * a.mult) + (isEn ? ' kcal · protein ' : ' 大卡 · 蛋白質 ') +
 Math.round(basePro * a.mult * 10) / 10 + 'g')
@@ -4361,18 +4405,33 @@ peSub = isEn
 if (pendingEdit_.type === 'calpro') {
 if (!peTarget) return notice_(peLabel, isEn ? 'No meal found' : '找不到餐點', '', [],
 isEn ? '✏️ No meal to edit today.' : '✏️ 今天沒有可修改的餐點。');
-// WhatsApp 無法預填輸入框（只有 wa.me 連結能），最接近的做法：
-// 下一則訊息整則只有預填範本「熱量 180 蛋白質 6」，長按複製、
-// 貼上只改數字；或直接回兩個數字「180 6」一步完成。
+// WhatsApp 主流程（2026-12-15 Winnie 要求點選直接帶字）：
+// cta_url 按鈕連 wa.me 預填連結，點下去輸入框就帶好目前數值，
+// 只改數字送出；範本訊息保留作複製貼上備援。
 var peTemplate = platformEditCalProTemplate_(peTarget, isEn);
 var peDishName = pendingEdit_.dish || String(peTarget.dish_name || '');
+var peIsWa = ctx.platform === 'whatsapp';
 notice_(peLabel, peDishName, peSub,
 [isEn ? '✏️ Reply two numbers: kcal protein' : '✏️ 回兩個數字：熱量 蛋白質',
-isEn ? ('e.g. "' + peExample + '" — or copy the next message and edit the numbers')
-: ('例如「' + peExample + '」，或複製下一則範本只改數字')],
-isEn
+peIsWa
+? (isEn ? '👇 Tap the button — values pre-filled, edit & send' : '👇 點下方按鈕，數值會帶入輸入框，改數字送出')
+: (isEn ? ('e.g. "' + peExample + '" — or copy the next message and edit the numbers')
+: ('例如「' + peExample + '」，或複製下一則範本只改數字'))],
+peIsWa
+? (isEn ? '👇 Tap the button below: "' + peTemplate + '" will be pre-filled in your input box — just edit the numbers and send 🐼'
+: '👇 點下方按鈕，「' + peTemplate + '」會直接帶入輸入框，改數字送出就好 🐼')
+: (isEn
 ? '✏️ Reply with two numbers (kcal protein), e.g. "' + peExample + '", or long-press copy the next message, paste and edit the numbers 🐼'
-: '✏️ 回兩個數字（熱量 蛋白質）即可，例如「' + peExample + '」；或長按複製下一則範本，貼上只改數字 🐼');
+: '✏️ 回兩個數字（熱量 蛋白質）即可，例如「' + peExample + '」；或長按複製下一則範本，貼上只改數字 🐼'));
+if (peIsWa) {
+try {
+sendWhatsAppCtaUrl_(ctx,
+isEn ? ('✏️ ' + peDishName + ' — tap to pre-fill "' + peTemplate + '", edit the numbers and send')
+: ('✏️ ' + peDishName + '：點按鈕把「' + peTemplate + '」帶入輸入框，改數字送出'),
+isEn ? '✏️ Pre-fill values' : '✏️ 帶入目前數值',
+platformWhatsAppPrefillUrl_(peTemplate, props), props);
+} catch (ctaErr) { console.warn('⚠️ [平台] 預填 CTA 按鈕送出失敗，範本備援:', ctaErr); }
+}
 if (ctx.platform === 'telegram' && typeof sendTelegramCopyText_ === 'function') {
 var peCopyRes = sendTelegramCopyText_(ctx.userId.replace(/^TG:/, ''), peTemplate,
 isEn ? '📋 Copy template' : '📋 一鍵複製範本', props);
@@ -4407,7 +4466,7 @@ pmActions.map(function (a) {
 return { id: a.id, title: a.title, section: isEn ? 'Adjust portion' : '調整份量',
 description: a.mult === null
 ? (String(a.id).indexOf('改熱量蛋白質') === 0
-? (isEn ? 'Tap, then reply two numbers' : '點選後回兩個數字')
+? (isEn ? 'Tap, values pre-filled' : '點選後帶入數值改數字')
 : (isEn ? 'Tap, then type a number' : '點選後輸入數字'))
 : (Math.round(pmBaseCal * a.mult) + (isEn ? ' kcal' : ' 大卡')) };
 }), props, ctx.tokens));
