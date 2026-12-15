@@ -1204,12 +1204,12 @@ return '';
 function cardBarFull_(slide, X, Y, x, y, w, bar, font, trackH) {
 cardText_(slide, platformCardFitText_(bar.label, 200 / font), X(x), Y(y), X(200), Y(font + 8), font, true, '#18181B');
 cardText_(slide, platformCardFitText_(bar.valueText, 300 / font), X(x + w - 300), Y(y), X(300), Y(font + 8), font, false, '#52525B', SlidesApp.ParagraphAlignment.END);
-var ty = y + font + 12;
+var ty = y + font + 14;
 cardPanel_(slide, X(x - 4), Y(ty - 4), X(w + 8), Y(trackH + 8), X((trackH + 8) / 2), '#000000');
 cardPanel_(slide, X(x), Y(ty), X(w), Y(trackH), X(trackH / 2), '#F4F4F5');
 var fillW = Math.max(trackH, Math.round(w * platformCardPct_(bar.pct, 1)));
 cardPanel_(slide, X(x), Y(ty), X(fillW), Y(trackH), X(trackH / 2), bar.color);
-return font + 12 + trackH + 8;
+return font + 14 + trackH + 8;
 }
 
 /**
@@ -1233,9 +1233,9 @@ cardPanel_(slide, X(52), Y(52), X(616), Y(74), X(26), '#000000');
 cardPanel_(slide, X(57), Y(57), X(606), Y(64), X(21), '#FDE047');
 var titleTextP = String(spec.title || 'Daily Diet');
 var titleFontP = cardTitleFont_(titleTextP, 360, 34, 24);
-cardText_(slide, titleTextP, X(84), Y(68), X(368), Y(44), titleFontP, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
+cardText_(slide, titleTextP, X(80), Y(67), X(372), Y(44), titleFontP, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
 // 字標盒加寬+字級降到 18，避免 DAILY DIET 換行截斷（2026-12-14 實測 DIET 被切）
-cardText_(slide, spec.subtitle || '🐼 DAILY DIET', X(462), Y(79), X(178), Y(28), 18, true, '#000000', SlidesApp.ParagraphAlignment.END, PLATFORM_CARD_HEAD_FONT);
+cardText_(slide, spec.subtitle || '🐼 DAILY DIET', X(462), Y(75), X(178), Y(28), 18, true, '#000000', SlidesApp.ParagraphAlignment.END, PLATFORM_CARD_HEAD_FONT);
 
 var bars = (spec.bars || []).slice(0, 4);
 var lines = spec.lines || [];
@@ -1253,7 +1253,7 @@ while (heroFont > 36 && heroUnits * heroFont * 1.12 > 608 * 3) heroFont -= 4;
 if (!spec.fullLines && heroUnits * heroFont * 1.12 > 608 && heroFont > 48) heroFont = 48;
 heroText = spec.fullLines ? String(spec.hero) : platformCardFitText_(spec.hero, 608 / heroFont * 3);
 var heroLines = Math.min(3, platformCardWrapLines_(heroText, 608, heroFont));
-heroH = Math.ceil(heroLines * heroFont * 1.4);
+heroH = Math.ceil(heroLines * heroFont * 1.34);
 }
 var subFont = (spec.heroSubFont || 20) + 4;
 var subText = '';
@@ -1267,14 +1267,14 @@ subLines = Math.min(2, platformCardWrapLines_(subText, 608, subFont));
 }
 subH = subLines * Math.round(subFont * 1.4);
 }
-var pillH = pillText ? 52 : 0;
-var barH = bars.length ? bars.length * (25 + 12 + 23 + 8) + (bars.length - 1) * 16 : 0;
+var pillH = pillText ? 48 : 0;
+var barH = bars.length ? bars.length * (25 + 14 + 23 + 8) + (bars.length - 1) * 16 : 0;
 var footerH = footerText ? 62 : 0;
 
 // 餐點列：粉彩膠囊列，字級由大到小試到放得下（下限 20），放不下的列收成「還有 N 項」
-var top = 140;
-var bottom = 842; // 底部安全邊距，末列文字不貼邊裁切
-var fixedH = heroH + (subH ? subH + 8 : 0) + (pillH ? pillH : 0) + barH + footerH;
+var top = 142;
+var bottom = 840; // 上下邊距對稱（標題帶下 20、卡底上 26），末列不貼邊
+var fixedH = heroH + (subH ? subH + 10 : 0) + (pillH ? pillH : 0) + barH + footerH;
 var blockCount = (heroH ? 1 : 0) + (pillH ? 1 : 0) + (bars.length ? 1 : 0) + (lines.length ? 1 : 0) + (footerH ? 1 : 0);
 var minGap = 14;
 var lineFont = spec.lineFont ? spec.lineFont + 3 : (sparse ? 30 : 26);
@@ -1282,7 +1282,7 @@ if (spec.fullLines && !spec.lineFont) lineFont = 27;
 if (lines.length >= 6) lineFont = Math.min(lineFont, 25);
 var shown = [];
 var linesH = 0;
-var chipPad = 24;
+var chipPad = 26;
 var chipGap = 12;
 function layoutLines_(f) {
 var rowH = Math.round(f * 1.44);
@@ -1317,23 +1317,23 @@ var gap = blockCount > 1 ? Math.max(minGap, Math.min(64, Math.floor((bottom - to
 var y = top + Math.max(0, Math.floor((bottom - top - contentH - gap * (blockCount - 1)) / 2));
 
 if (heroH) {
-cardText_(slide, heroText, X(56), Y(y), X(608), Y(heroH), heroFont, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
+cardText_(slide, heroText, X(52), Y(y), X(616), Y(heroH), heroFont, true, '#000000', null, PLATFORM_CARD_HEAD_FONT);
 y += heroH;
 if (subH) {
-cardText_(slide, subText, X(56), Y(y + 8), X(608), Y(subH), subFont, false, '#52525B');
-y += subH + 8;
+cardText_(slide, subText, X(52), Y(y + 10), X(616), Y(subH), subFont, false, '#52525B');
+y += subH + 10;
 }
 y += gap;
 }
 if (pillH) {
-cardPanel_(slide, X(52), Y(y), X(616), Y(52), X(26), '#000000');
-cardPanel_(slide, X(57), Y(y + 5), X(606), Y(42), X(21), '#FEF9C3');
-cardText_(slide, platformCardFitText_(pillText, 540 / 26), X(90), Y(y + 10), X(540), Y(36), 26, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER, PLATFORM_CARD_HEAD_FONT);
+cardPanel_(slide, X(52), Y(y), X(616), Y(48), X(24), '#000000');
+cardPanel_(slide, X(57), Y(y + 5), X(606), Y(38), X(19), '#FEF9C3');
+cardText_(slide, platformCardFitText_(pillText, 540 / 26), X(90), Y(y + 6), X(540), Y(36), 26, true, '#854D0E', SlidesApp.ParagraphAlignment.CENTER, PLATFORM_CARD_HEAD_FONT);
 y += pillH + gap;
 }
 if (bars.length) {
 for (var i = 0; i < bars.length; i++) {
-y += cardBarFull_(slide, X, Y, 60, y, 600, bars[i], 25, 23);
+y += cardBarFull_(slide, X, Y, 56, y, 608, bars[i], 25, 23);
 if (i < bars.length - 1) y += 16;
 }
 y += gap;
@@ -1344,9 +1344,10 @@ for (var j = 0; j < shown.length; j++) {
 cardPanel_(slide, X(52), Y(y), X(616), Y(shown[j].chipH), X(20), '#000000');
 cardPanel_(slide, X(56), Y(y + 4), X(608), Y(shown[j].chipH - 8), X(16), shown[j].more ? '#F4F4F5' : chipColors[j % chipColors.length]);
 var dotColors = ['#F59E0B', '#3B82F6', '#EC4899', '#06B6D4', '#22C55E', '#EF4444', '#8B5CF6'];
-cardPanel_(slide, X(74), Y(y + shown[j].chipH / 2 - 9), X(18), Y(18), X(9), '#000000');
-cardPanel_(slide, X(77), Y(y + shown[j].chipH / 2 - 6), X(12), Y(12), X(6), dotColors[j % dotColors.length]);
-cardText_(slide, shown[j].text, X(104), Y(y + chipPad / 2), X(538), Y(shown[j].rows * Math.round(lineFont * 1.44)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
+var dotCy = y + chipPad / 2 + Math.round(lineFont * 0.60); // 圓點對齊首行文字光學中心
+cardPanel_(slide, X(76), Y(dotCy - 9), X(18), Y(18), X(9), '#000000');
+cardPanel_(slide, X(79), Y(dotCy - 6), X(12), Y(12), X(6), dotColors[j % dotColors.length]);
+cardText_(slide, shown[j].text, X(106), Y(y + chipPad / 2), X(536), Y(shown[j].rows * Math.round(lineFont * 1.44)), lineFont, false, shown[j].more ? '#52525B' : '#18181B');
 y += shown[j].chipH + chipGap;
 }
 y += gap - chipGap;

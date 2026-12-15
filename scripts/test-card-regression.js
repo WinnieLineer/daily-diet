@@ -244,6 +244,12 @@ for (const [cmd, spec] of cmdMap) {
     dbSrc.includes('function stashUndoMeal_') && dbSrc.includes('!meal._forceNew') &&
     lineSrc.includes("payload.action === 'undoDelete'") && lineSrc.includes("payload.action === 'repeatMeal'");
   console.log(okFlow ? '  ✅ 流程接線：管理中心、直接刪+復原、編輯復原、再記/最近、LINE 對等' : '  ❌ 流程接線缺失');
+  const okType = src.includes('var dotCy = y + chipPad / 2 + Math.round(lineFont * 0.60)') &&
+    src.includes('cardText_(slide, heroText, X(52), Y(y), X(616)') &&
+    src.includes('cardBarFull_(slide, X, Y, 56, y, 608') &&
+    src.includes('var chipPad = 26;');
+  console.log(okType ? '  ✅ 卡面排版：內容欄對齊、圓點對齊首行、餐列內距一致' : '  ❌ 卡面排版接線缺失');
+  okType ? passed++ : failed++;
   okFlow ? passed++ : failed++;
   // wa.me CTA 預填（2026-12-15 Winnie：點選直接帶字，不要複製貼上）
   const prefill = ctx.platformWhatsAppPrefillUrl_('熱量 180 蛋白質 6', null);
