@@ -326,5 +326,33 @@ resetMeals();
 }
 resetMeals();
 
+// ---------- 11. Flex quickReply 不被 normalize 吃掉（2026-12-16 復原按鈕消失）----------
+// 刪除後 summaryFlex.quickReply=復原刪除 掛在 bubble 上，normalize 包成
+// flex 時若把 quickReply 留在 contents 裡，LINE 不認、按鈕整排消失，
+// 還會被 attachQuickReply 的一般快捷列取代。
+{
+  const bubble = { type: 'bubble', altText: '今日總結',
+    body: { type: 'box', layout: 'vertical', contents: [] },
+    quickReply: ctx.undoDeleteQuickReply_(false) };
+  const flex = ctx.normalizeFlexMessage_(bubble);
+  assert('normalize 後 quickReply 在 flex 外層且含復原刪除',
+    flex.type === 'flex' && !!flex.quickReply &&
+    JSON.stringify(flex.quickReply).includes('undoDelete') &&
+    JSON.stringify(flex.quickReply).includes('復原刪除'));
+  assert('normalize 後 contents 不殘留 quickReply/altText',
+    !('quickReply' in flex.contents) && !('altText' in flex.contents) &&
+    flex.altText === '今日總結');
+  assert('normalize 不污染原 bubble', !!bubble.quickReply);
+  const noQr = ctx.normalizeFlexMessage_({ type: 'bubble', body: { type: 'box', layout: 'vertical', contents: [] } });
+  assert('無 quickReply 的 bubble normalize 不亂加', !('quickReply' in noQr) && noQr.altText.length > 0);
+  // attachQuickReply 見外層已有專屬列（復原）不得覆蓋
+  const before = JSON.stringify(flex.quickReply);
+  ctx.attachQuickReply(flex, 'U123', props);
+  assert('attachQuickReply 不覆蓋復原刪除專屬列', JSON.stringify(flex.quickReply) === before);
+  const webhookSrc = fs.readFileSync(path.join(GAS, '07_Webhook.js'), 'utf8');
+  assert('撤回訊息給文字復原備援（quickReply 會消失）', webhookSrc.includes('或直接傳「復原刪除」'));
+}
+resetMeals();
+
 console.log(`\nUX 流程測試：${passed} 通過，${failed} 失敗`);
 process.exit(failed ? 1 : 0);

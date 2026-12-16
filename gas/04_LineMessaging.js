@@ -388,11 +388,22 @@ function attachQuickReply(message, userId, props) {
  */
 function normalizeFlexMessage_(message) {
   if (message && (message.type === 'bubble' || message.type === 'carousel')) {
-    return {
+    // quickReply 必須在 flex 訊息外層；留在 bubble(contents) 裡 LINE 不認，
+    // 刪除後的「復原刪除」/倍數快捷列就整排消失（2026-12-16 回歸）。
+    const contents = { ...message };
+    const quickReply = contents.quickReply;
+    delete contents.quickReply;
+    const altText = contents.altText;
+    delete contents.altText;
+    const flex = {
       type: 'flex',
-      altText: message.altText || 'Daily Diet 訊息',
-      contents: message
+      altText: altText || 'Daily Diet 訊息',
+      contents: contents
     };
+    if (quickReply && quickReply.items && quickReply.items.length > 0) {
+      flex.quickReply = quickReply;
+    }
+    return flex;
   }
   return message;
 }

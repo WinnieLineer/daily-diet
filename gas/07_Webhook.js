@@ -3488,8 +3488,8 @@ function doPost(e) {
               }
               const delLabel = `${cancelledMeal.time ? cancelledMeal.time + ' ' : ''}${cancelledMeal.dish_name}（${Number(cancelledMeal.calories) || 0} kcal）`;
               const cancelMsg = isEn
-                ? `👌 Deleted: ${delLabel}. Deleted by mistake? Tap Undo below (within 10 min) 🐼`
-                : `👌 已刪除：${delLabel}。刪錯了？點下方「復原刪除」（10 分鐘內有效）🐼`;
+                ? `👌 Deleted: ${delLabel}. Deleted by mistake? Tap Undo below or send "undo" (within 10 min) 🐼`
+                : `👌 已刪除：${delLabel}。刪錯了？點下方「復原刪除」，或直接傳「復原刪除」（10 分鐘內有效）🐼`;
               recordSystemLog('撤回紀錄', userId, payload.name || payload.id, '', `回傳訊息：${cancelMsg}`);
               replyTextMessage(replyToken, cancelMsg, CHANNEL_ACCESS_TOKEN, userId, props, undoDeleteQuickReply_(isEn));
             } else {
