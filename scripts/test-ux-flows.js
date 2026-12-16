@@ -290,5 +290,41 @@ assert('LINE 文字指令含管理今日紀錄別名',
   fs.readFileSync(path.join(GAS, '07_Webhook.js'), 'utf8').includes("userText === '管理今日紀錄'"));
 resetMeals();
 
+// ---------- 10. 撤回/刪除舊卡片按鈕（2026-12-16 截圖回歸）----------
+// 15:31 餐卡的「撤回紀錄」15:40 才點：必須刪該餐本身並講明刪了哪餐；
+// 已刪過/找不到時不得假裝成功、不得把數字 id 當 index 刪到別餐。
+{
+  const dbSrc = fs.readFileSync(path.join(GAS, '02_Database.js'), 'utf8');
+  const m = /function deleteMealLog\s*\(/.exec(dbSrc);
+  let i = dbSrc.indexOf('{', m.index), depth = 0, fnSrc = '';
+  for (let j = i; j < dbSrc.length; j++) {
+    if (dbSrc[j] === '{') depth++;
+    else if (dbSrc[j] === '}' && --depth === 0) { fnSrc = dbSrc.slice(m.index, j + 1); break; }
+  }
+  const realDelete = vm.runInContext('(' + fnSrc.replace(/^function deleteMealLog/, 'function') + ')', ctx);
+  ctx.isGenericUserId = () => false;
+  ctx.writeDietLogsProp_ = () => {};
+  ctx.LockService = { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) };
+  const savedGetLogs = ctx.getTodayLogs;
+  ctx.getTodayLogs = () => meals; // 直接操作同一陣列，模擬真實 splice
+  resetMeals();
+  const gone = realDelete('U1', 222, '', null, props);
+  assert('撤回舊卡刪的是該餐本身並回傳餐名', gone && gone.dish_name === '五桔國際四寶堅果' && meals.length === 2);
+  const again = realDelete('U1', 222, '', null, props);
+  assert('重複撤回已刪餐回 false、不誤刪別餐', again === false && meals.length === 2);
+  const byIndexTrap = realDelete('U1', 1, '', null, props);
+  assert('小數字 id 不當 index 刪別餐', byIndexTrap === false && meals.length === 2);
+  const byTs = realDelete('U1', 333, '', null, props);
+  assert('timestamp 精確匹配可刪', byTs && byTs.dish_name === '小杯拿鐵' && meals.length === 1);
+  ctx.getTodayLogs = savedGetLogs;
+  const webhookSrc = fs.readFileSync(path.join(GAS, '07_Webhook.js'), 'utf8');
+  assert('LINE 撤回回覆講明刪了哪餐', webhookSrc.includes('已刪除：${delLabel}'));
+  assert('LINE 撤回找不到誠實回覆且不掛復原', webhookSrc.includes('找不到這筆') && webhookSrc.includes('沒有刪掉任何紀錄'));
+  assert('刪除不用 stale index', !webhookSrc.includes('payload.id || payload.index'));
+  const flexSrc = fs.readFileSync(path.join(GAS, '06_FlexMessages.js'), 'utf8');
+  assert('撤回按鈕 displayText 帶菜名', flexSrc.includes('撤回【'));
+}
+resetMeals();
+
 console.log(`\nUX 流程測試：${passed} 通過，${failed} 失敗`);
 process.exit(failed ? 1 : 0);

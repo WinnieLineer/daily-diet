@@ -3379,15 +3379,16 @@ function doPost(e) {
         // 🗑️ 刪除單筆餐點（直接刪 + 可復原，免二次確認）
         if (payload.action === 'deleteMeal') {
           const targetDate = payload.date || null;
-          console.log(`🗑️ [刪除單筆餐點] 日期: ${targetDate || '今日'} 標識: ${payload.id || payload.index}`);
-          const deletedMeal = deleteMealLog(userId, payload.id || payload.index, userGistId, GITHUB_PAT, props, targetDate);
-          const mealName = (deletedMeal && deletedMeal.dish_name) ? deletedMeal.dish_name : (payload.id || payload.index);
+          console.log(`🗑️ [刪除單筆餐點] 日期: ${targetDate || '今日'} 標識: ${payload.id || payload.name}`);
+          // 不用 payload.index：舊卡片隔久才點時 index 已位移，會刪錯餐
+          const deletedMeal = deleteMealLog(userId, payload.id || payload.name, userGistId, GITHUB_PAT, props, targetDate);
+          const mealName = (deletedMeal && deletedMeal.dish_name) ? deletedMeal.dish_name : (payload.name || payload.id);
           if (deletedMeal && deletedMeal.dish_name && typeof stashUndoMeal_ === 'function') {
             stashUndoMeal_(userId, deletedMeal, targetDate || getTodayDateString(), 'delete');
           }
-          recordSystemLog('刪除餐點', userId, `餐點: ${mealName} (${targetDate || '今日'})`, '', `回傳總結卡片：已刪除指定紀錄 (${mealName})，可復原`);
+          recordSystemLog('刪除餐點', userId, `餐點: ${mealName} (${targetDate || '今日'})`, '', deletedMeal ? `回傳總結卡片：已刪除指定紀錄 (${mealName})，可復原` : `回傳總結卡片：找不到指定紀錄 (${mealName})，未刪除`);
           const summaryFlex = generateDailySummaryFlex(userId, null, LIFF_ID, userGistId, props, targetDate);
-          summaryFlex.quickReply = undoDeleteQuickReply_(isEn);
+          if (deletedMeal) summaryFlex.quickReply = undoDeleteQuickReply_(isEn);
           replyFlexMessage(replyToken, summaryFlex, CHANNEL_ACCESS_TOKEN, userId, props);
           continue;
         }
@@ -3475,18 +3476,29 @@ function doPost(e) {
           continue;
         }
 
-        // 🗑️ 撤回這筆紀錄
+        // 🗑️ 撤回這筆紀錄（舊卡片按鈕可能隔很久才點：回覆必須講明
+        // 刪了哪一餐；找不到/已刪過就誠實說，不假裝成功、不掛復原
+        // 按鈕以免復原到上一筆不相干的刪除快照）
         if (payload.action === 'cancel') {
           if (payload.id || payload.name) {
             const cancelledMeal = deleteMealLog(userId, payload.id || payload.name, userGistId, GITHUB_PAT, props);
-            if (cancelledMeal && cancelledMeal.dish_name && typeof stashUndoMeal_ === 'function') {
-              stashUndoMeal_(userId, cancelledMeal, getTodayDateString(), 'delete');
+            if (cancelledMeal && cancelledMeal.dish_name) {
+              if (typeof stashUndoMeal_ === 'function') {
+                stashUndoMeal_(userId, cancelledMeal, getTodayDateString(), 'delete');
+              }
+              const delLabel = `${cancelledMeal.time ? cancelledMeal.time + ' ' : ''}${cancelledMeal.dish_name}（${Number(cancelledMeal.calories) || 0} kcal）`;
+              const cancelMsg = isEn
+                ? `👌 Deleted: ${delLabel}. Deleted by mistake? Tap Undo below (within 10 min) 🐼`
+                : `👌 已刪除：${delLabel}。刪錯了？點下方「復原刪除」（10 分鐘內有效）🐼`;
+              recordSystemLog('撤回紀錄', userId, payload.name || payload.id, '', `回傳訊息：${cancelMsg}`);
+              replyTextMessage(replyToken, cancelMsg, CHANNEL_ACCESS_TOKEN, userId, props, undoDeleteQuickReply_(isEn));
+            } else {
+              const cancelMsg = isEn
+                ? `🗑️ Couldn't find that meal${payload.name ? ` (${payload.name})` : ''} — it may already be deleted. Nothing was removed. Send 管理紀錄 to see today's list 🐼`
+                : `🗑️ 找不到這筆${payload.name ? `（${payload.name}）` : ''}，可能已經刪除了，沒有刪掉任何紀錄。傳「管理紀錄」看今日清單 🐼`;
+              recordSystemLog('撤回紀錄', userId, payload.name || payload.id, '', `回傳訊息：${cancelMsg}`);
+              replyTextMessage(replyToken, cancelMsg, CHANNEL_ACCESS_TOKEN, userId, props);
             }
-            const cancelMsg = isEn
-              ? "👌 Removed this meal record. Deleted by mistake? Tap Undo below (within 10 min) 🐼"
-              : "👌 已刪除此筆餐點紀錄。刪錯了？點下方「復原刪除」（10 分鐘內有效）🐼";
-            recordSystemLog('撤回紀錄', userId, payload.name || payload.id, '', `回傳訊息：${cancelMsg}`);
-            replyTextMessage(replyToken, cancelMsg, CHANNEL_ACCESS_TOKEN, userId, props, undoDeleteQuickReply_(isEn));
           } else {
             const cancelMsg = isEn ? "👌 Cancelled. You can send photos or messages anytime! 🐼" : "👌 已取消此操作。您可以隨時再傳送照片或文字！🐼";
             recordSystemLog('撤回紀錄', userId, '取消操作', '', `回傳訊息：${cancelMsg}`);

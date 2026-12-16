@@ -590,7 +590,7 @@ function replyMealConfirmCard(replyToken, analysis, liffId, userGistId, accessTo
                   type: "postback",
                   label: isEn ? "🗑️ Cancel" : "🗑️ 撤回紀錄",
                   data: postbackCancelData,
-                  displayText: isEn ? "🗑️ Cancel Log" : "🗑️ 撤回這筆紀錄"
+                  displayText: isEn ? ("🗑️ Cancel: " + (analysis.dish_name || 'Meal').slice(0, 30)) : ("🗑️ 撤回【" + (analysis.dish_name || '餐點').slice(0, 30) + "】")
                 }
               })
             ]
@@ -3072,7 +3072,7 @@ function generateManageMealsFlex(userId, targetDateStr, liffId, userGistId, prop
         }));
         actionBtns.push(createNeoFlexButton({ label: isEn ? "\uD83D\uDD01 Again" : "\uD83D\uDD01 \u518D\u8A18", variant: "yellowLight", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\uD83D\uDD01 Again" : "\uD83D\uDD01 \u518D\u8A18\u4E00\u6B21", data: JSON.stringify({ action: 'repeatMeal', id: log.id }), displayText: isEn ? ("\uD83D\uDD01 Log again: " + cleanDishName) : ("\uD83D\uDD01 \u518D\u8A18\u4E00\u6B21\uFF1A" + cleanDishName) } }));
         actionBtns.push(createNeoFlexButton({ label: isEn ? "\u270F\uFE0F Edit" : "\u270F\uFE0F \u5FAE\u8ABF", variant: "white", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\u270F\uFE0F Edit" : "\u270F\uFE0F \u5FAE\u8ABF", data: JSON.stringify({ action: 'fillEdit', id: log.id }), inputOption: "openKeyboard", fillInText: isEn ? ("Change " + dishName + " " + log.calories + "cal " + (log.protein || 0) + "pro " + (log.water || 0) + "water") : ("\u6539 " + dishName + " " + log.calories + "\u5361 " + (log.protein || 0) + "\u86CB " + (log.water || 0) + "\u6C34") } }));
-        actionBtns.push(createNeoFlexButton({ label: isEn ? "\uD83D\uDDD1\uFE0F Del" : "\uD83D\uDDD1\uFE0F \u522A\u9664", variant: "danger", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\uD83D\uDDD1\uFE0F Delete" : "\uD83D\uDDD1\uFE0F \u522A\u9664", data: JSON.stringify({ action: 'deleteMeal', id: log.id, index: globalIdx, date: todayStr }), displayText: isEn ? ("\uD83D\uDDD1\uFE0F Delete meal: " + dishName) : ("\uD83D\uDDD1\uFE0F \u522A\u9664\u9910\u9ede\uFF1A" + dishName) } }));
+        actionBtns.push(createNeoFlexButton({ label: isEn ? "\uD83D\uDDD1\uFE0F Del" : "\uD83D\uDDD1\uFE0F \u522A\u9664", variant: "danger", size: "sm", flex: 1, action: { type: "postback", label: isEn ? "\uD83D\uDDD1\uFE0F Delete" : "\uD83D\uDDD1\uFE0F \u522A\u9664", data: JSON.stringify({ action: 'deleteMeal', id: log.id, name: cleanDishName, date: todayStr }), displayText: isEn ? ("\uD83D\uDDD1\uFE0F Delete meal: " + dishName) : ("\uD83D\uDDD1\uFE0F \u522A\u9664\u9910\u9ede\uFF1A" + dishName) } }));
 
         var portionBtns = [0.5, 1, 1.5, 2].map(function(m) {
           return { type: "button", style: "secondary", height: "sm", flex: 1, action: { type: "postback", label: (isEn ? "Portion " : "\u4EFD\u91CF ") + m + "x", data: JSON.stringify({ action: 'setMultiplier', id: log.id, m: m, baseName: cleanDishName.slice(0, 25) }), displayText: isEn ? ("Adjust portion to " + m + "x") : ("\u8ABF\u6574\u4EFD\u91CF\u70BA " + m + " \u500D") } };

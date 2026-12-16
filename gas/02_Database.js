@@ -1349,15 +1349,17 @@ function deleteMealLog(userId, mealIdOrName, userGistId, pat, props, targetDateS
     if (mealIdOrName === 'last') {
       removedMeal = logs.pop();
     } else if (typeof mealIdOrName === 'number' || !isNaN(Number(mealIdOrName))) {
+      // 只認精確 id/timestamp：舊卡片按鈕隔很久才點（2026-12-16 截圖
+      // 15:31 的卡 15:40 才按撤回）時，index 早已位移，拿數字當
+      // index 刪會刪到別餐。找不到就回 false，讓上層誠實回「找不到」。
       const targetId = Number(mealIdOrName);
-      const idx = logs.findIndex(l => l.id === targetId);
+      const idx = logs.findIndex(l => Number(l.id) === targetId || Number(l.timestamp) === targetId);
       if (idx !== -1) {
         removedMeal = logs.splice(idx, 1)[0];
-      } else if (targetId < logs.length) {
-        removedMeal = logs.splice(targetId, 1)[0];
       }
     } else {
-      const idx = logs.findIndex(l => l.dish_name && l.dish_name.includes(mealIdOrName));
+      let idx = logs.findIndex(l => l.dish_name === mealIdOrName);
+      if (idx === -1) idx = logs.findIndex(l => l.dish_name && l.dish_name.includes(mealIdOrName));
       if (idx !== -1) {
         removedMeal = logs.splice(idx, 1)[0];
       }

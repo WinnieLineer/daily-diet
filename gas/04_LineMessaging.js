@@ -263,7 +263,7 @@ function attachMealMultiplierQuickReply(message, meal, userId, props) {
         type: "postback",
         label: isEn ? "🗑️ Cancel Log" : "🗑️ 撤回紀錄",
         data: JSON.stringify({ action: "cancel", id: mealId, name: cleanBaseName.slice(0, 80) }),
-        displayText: isEn ? "🗑️ Cancel Log" : "🗑️ 撤回這筆紀錄"
+        displayText: isEn ? ("🗑️ Cancel: " + cleanBaseName) : ("🗑️ 撤回【" + cleanBaseName + "】")
       }
     });
 
